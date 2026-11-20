@@ -15,4 +15,5 @@ export const Ctx = createParamDecorator(
   (_: unknown, c: ExecutionContext): RequestCtx => c.switchToHttp().getRequest().ctx,
 );
 export const Public = () => SetMetadata('public', true);
-export const Requires = (p: Permission) => SetMetadata('requires', p);
+/** Any-of: the caller needs at least one of the given permissions. */
+export const Requires = (...p: Permission[]) => SetMetadata('requires', p);

@@ -1,9 +1,10 @@
 import { fyOf, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
-import Decimal from 'decimal.js';
+import type Decimal from 'decimal.js';
 import { sql, Transaction } from 'kysely';
 import { AppError } from '../common/app-error';
+import { addDays } from '../common/validate';
 import type { DB } from '../db/database';
-import { addDays, ledgerBalances } from './balances';
+import { ledgerBalances } from './balances';
 
 type Tx = Transaction<DB>;
 type G = { id: string; name: string; parent_id: string | null; nature: 'asset' | 'liability' | 'income' | 'expense'; affects_gross_profit: boolean };
@@ -172,9 +173,13 @@ export async function dayBook(tx: Tx, companyId: string, from: string, to: strin
 
 /** Returns null when the ledger isn't in the company. */
 export async function ledgerStatement(tx: Tx, companyId: string, ledgerId: string, from: string, to: string) {
-  const l = await tx.selectFrom('ledgers').select('id').where('id', '=', ledgerId).where('company_id', '=', companyId).executeTakeFirst();
+  const l = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id').select('g.nature')
+    .where('l.id', '=', ledgerId).where('l.company_id', '=', companyId).executeTakeFirst();
   if (!l) return null;
-  const opening = (await ledgerBalances(tx, companyId, { to: addDays(from, -1) })).get(ledgerId) ?? ZERO();
+  // Income/expense ledgers run per FY (as in the Trial Balance): the opening is the FY-to-date movement before `from`.
+  const ie = l.nature === 'income' || l.nature === 'expense';
+  const fyStart = ie ? fyOf(from, (await chart(tx, companyId)).fyMonth).start : undefined;
+  const opening = (await ledgerBalances(tx, companyId, { from: fyStart, to: addDays(from, -1) })).get(ledgerId) ?? ZERO();
   const { rows: es } = await sql<{ voucher_id: string; date: string; number: string; type_name: string; amount: string }>`
     select e.voucher_id, to_char(v.date, 'YYYY-MM-DD') as date, v.number, vt.name as type_name, e.amount::text as amount
     from voucher_entries e join vouchers v on v.id = e.voucher_id join voucher_types vt on vt.id = v.voucher_type_id

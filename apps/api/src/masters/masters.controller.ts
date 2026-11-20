@@ -1,18 +1,16 @@
 import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
-import { fromDrCr, MoneyError, splitDrCr, toMoneyString } from '@bahi/shared';
+import { fromDrCr, MoneyError, splitDrCr, todayIST, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
-import { str } from '../auth/auth.controller';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
-import { UUID } from '../auth/session.guard';
 import { AppError } from '../common/app-error';
+import { asOfOf, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { isValidGstin } from './gstin';
 import { ledgerBalance } from './ledgers.service';
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const opt = (b: any, k: string, max: number): string | null | undefined => {
   if (b?.[k] === undefined) return undefined;
   return b[k] === null || b[k] === '' ? null : str(b, k, max);
@@ -36,7 +34,7 @@ const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'bank_account_no_last4 as bankAccountNoLast4', 'active', 'is_system as isSystem',
 ]);
 
-const balanceOf = async (tx: Transaction<DB>, id: string) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, today())));
+const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
 const SYSTEM_GROUP = () => new AppError('SYSTEM_GROUP', 'Built-in groups can be renamed but not moved or deleted.', 409);
 
 @Controller('companies/:companyId')
@@ -154,12 +152,13 @@ export class MastersController {
   }
 
   @Get('ledgers/:id')
-  getLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
+  getLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Query('asOf') asOf?: string) {
     if (!UUID.test(id)) throw notFound();
+    const d = asOfOf(asOf);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const l = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
       if (!l) throw notFound();
-      return { ...l, balance: await balanceOf(tx, id) };
+      return { ...l, balance: await balanceOf(tx, id, d) };
     });
   }
 
@@ -188,11 +187,15 @@ export class MastersController {
     if (!UUID.test(id)) throw notFound();
     const name = b?.name === undefined ? undefined : str(b, 'name');
     const f = fields(b);
+    if (b?.active !== undefined && typeof b.active !== 'boolean') throw new AppError('BAD_REQUEST', 'active must be true or false.', 400, 'active');
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!before) throw notFound();
       if (before.isSystem && b?.groupId !== undefined && b.groupId !== before.groupId) {
         throw new AppError('SYSTEM_LEDGER_GROUP', "Built-in ledgers can't be moved to another group.", 409, 'groupId');
+      }
+      if (before.isSystem && b?.active === false) {
+        throw new AppError('SYSTEM_LEDGER_INACTIVE', "Built-in ledgers can't be made inactive.", 409, 'active');
       }
       const group = await this.groupOf(tx, ctx, b?.groupId ?? before.groupId);
       const opening = f.opening ?? before.openingAmount;
@@ -200,6 +203,7 @@ export class MastersController {
       check(group, opening, billwise);
       const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise };
       if (name !== undefined) set.name = name;
+      if (b?.active !== undefined) set.active = b.active;
       if (f.alias !== undefined) set.alias = f.alias;
       if (f.code !== undefined) set.code = f.code;
       if (f.defaultCreditDays !== undefined) set.default_credit_days = f.defaultCreditDays;
@@ -220,10 +224,14 @@ export class MastersController {
       const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!before) throw notFound();
       if (before.isSystem) throw new AppError('SYSTEM_LEDGER', "Built-in ledgers can't be deleted.", 409);
-      const used = await tx.selectFrom('voucher_entries').select('id').where('ledger_id', '=', id).limit(1).executeTakeFirst();
-      if (used) throw new AppError('LEDGER_IN_USE', 'This ledger has vouchers. Mark it inactive instead.', 409);
-      await tx.updateTable('ledgers').set({ active: false }).where('id', '=', id).execute();
-      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'delete', before, after: { ...before, active: false } });
+      // Unused ledgers are removed outright (frees the name); anything referenced must be made inactive instead.
+      const used = await sql<{ x: number }>`
+        select 1 as x where exists (select 1 from voucher_entries where ledger_id = ${id})
+          or exists (select 1 from vouchers where party_ledger_id = ${id})
+          or exists (select 1 from bill_allocations where party_ledger_id = ${id})`.execute(tx);
+      if (used.rows.length) throw new AppError('LEDGER_IN_USE', 'This ledger has vouchers. Mark it inactive instead.', 409);
+      await tx.deleteFrom('ledgers').where('id', '=', id).execute();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'delete', before });
       return { id };
     });
   }

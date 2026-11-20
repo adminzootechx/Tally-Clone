@@ -138,9 +138,21 @@ describe('masters', () => {
     expect(d.status).toBe(409);
     expect(d.body.error.code).toBe('SYSTEM_LEDGER');
     const l = (await t.post('ledgers', { name: 'Temp', groupId: t.g('Sundry Debtors') })).body.data.id;
-    await t.del(`ledgers/${l}`);
+    expect((await t.patch(`ledgers/${l}`, { active: false })).body.data.active).toBe(false);
     expect((await t.get('ledgers/search?q=temp')).body.data).toEqual([]);
     expect((await t.get(`ledgers/${l}`)).body.data).toMatchObject({ id: l, active: false });
+    expect((await t.patch(`ledgers/${l}`, { active: true })).body.data.active).toBe(true);
+    expect((await t.get('ledgers/search?q=temp')).body.data).toHaveLength(1);
+    expect((await t.patch(`ledgers/${pl.id}`, { active: false })).body.error.code).toBe('SYSTEM_LEDGER_INACTIVE');
+    expect((await t.patch(`ledgers/${l}`, { active: 'no' })).status).toBe(400);
+  });
+
+  it('deleting an unused ledger frees its name; a used one is blocked', async () => {
+    const t = await setup();
+    const l = (await t.post('ledgers', { name: 'Temp', groupId: t.g('Sundry Debtors') })).body.data.id;
+    expect((await t.del(`ledgers/${l}`)).status).toBe(200);
+    expect((await t.get(`ledgers/${l}`)).status).toBe(404);
+    expect((await t.post('ledgers', { name: 'Temp', groupId: t.g('Sundry Debtors') })).status).toBe(201);
   });
 
   it('normalises GSTIN, distinguishes length vs validity, tolerates array q', async () => {

@@ -1,9 +1,9 @@
 import { Body, Controller, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
 import { Kysely, sql, Transaction } from 'kysely';
-import { str } from '../auth/auth.controller';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { recordEdit } from '../audit/edit-log';
 import { AppError } from '../common/app-error';
+import { isoDate, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { seedChart } from './seed-chart';
@@ -14,14 +14,6 @@ const COLS = (tx: Transaction<DB>) =>
     'id', 'name', 'pan', 'state_code as stateCode', 'fy_start_month as fyStartMonth',
     fmt('books_from').as('booksFrom'), fmt('locked_until').as('lockedUntil'),
   ]);
-
-const date = (v: unknown, field: string): string => {
-  const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + 'T00:00:00Z') : null;
-  if (!d || isNaN(+d) || d.toISOString().slice(0, 10) !== v) {
-    throw new AppError('INVALID_DATE', 'Enter a valid date (YYYY-MM-DD).', 400, field);
-  }
-  return v as string;
-};
 
 @Controller()
 export class CompaniesController {
@@ -34,7 +26,7 @@ export class CompaniesController {
     if (typeof stateCode !== 'string' || !/^\d{2}$/.test(stateCode) || +stateCode < 1 || +stateCode > 38) {
       throw new AppError('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 400, 'stateCode');
     }
-    const booksFrom = date(b?.booksFrom, 'booksFrom');
+    const booksFrom = isoDate(b?.booksFrom, 'booksFrom');
     const fy = b?.fyStartMonth ?? 4;
     if (!Number.isInteger(fy) || fy < 1 || fy > 12) throw new AppError('BAD_REQUEST', 'fyStartMonth must be 1 to 12.', 400, 'fyStartMonth');
     const pan = b?.pan == null ? null : str(b, 'pan', 10);
@@ -62,7 +54,7 @@ export class CompaniesController {
   async patch(@Ctx() ctx: RequestCtx, @Param('companyId') id: string, @Body() b: any) {
     const set: { name?: string; locked_until?: string | null } = {};
     if (b?.name !== undefined) set.name = str(b, 'name');
-    if (b?.lockedUntil !== undefined) set.locked_until = b.lockedUntil === null ? null : date(b.lockedUntil, 'lockedUntil');
+    if (b?.lockedUntil !== undefined) set.locked_until = b.lockedUntil === null ? null : isoDate(b.lockedUntil, 'lockedUntil');
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const before = await COLS(tx).where('id', '=', id).forUpdate().executeTakeFirstOrThrow();
       if ('locked_until' in set && before.lockedUntil && ctx.role !== 'owner'
@@ -82,6 +74,7 @@ export class CompaniesController {
   @Get('companies/:companyId/edit-log') @Requires('editlog.view')
   list(@Ctx() ctx: RequestCtx, @Query('entity') entity?: string, @Query('entityId') entityId?: string, @Query('limit') limit?: string) {
     const n = Math.min(Math.max(parseInt(limit ?? '50', 10) || 50, 1), 200);
+    if (entityId && !UUID.test(entityId)) throw new AppError('BAD_REQUEST', 'entityId must be an id.', 400, 'entityId');
     return withOrgTx(this.db, ctx.orgId, (tx) => {
       let q = tx.selectFrom('edit_log').select([
         'id', 'entity', 'entity_id as entityId', 'action', 'before', 'after', 'actor_user_id as actorUserId', 'ip', 'at',

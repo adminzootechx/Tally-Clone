@@ -2,11 +2,11 @@ import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { fyOf, parseMoney, toMoneyString, splitDrCr } from '@bahi/shared';
 import { Kysely, sql } from 'kysely';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
+import { addDays, asOfOf } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { addDays, ledgerBalances } from '../reports/balances';
+import { ledgerBalances } from '../reports/balances';
 import { outstanding } from '../reports/outstanding.service';
-import { asOfOf } from '../reports/reports.controller';
 import { incomeExpense } from '../reports/statements.service';
 
 @Controller('companies/:companyId/dashboard')

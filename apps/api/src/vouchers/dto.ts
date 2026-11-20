@@ -1,6 +1,6 @@
 import { MoneyError, parseMoney, toMoneyString } from '@bahi/shared';
-import { UUID } from '../auth/session.guard';
 import { AppError } from '../common/app-error';
+import { isoDate, UUID } from '../common/validate';
 
 export type BillKind = 'new_ref' | 'agst_ref' | 'advance' | 'on_account';
 export type BillIn = { kind: BillKind; billName?: string; dueDate?: string; amount: string };
@@ -22,14 +22,6 @@ export type VoucherOut = Omit<VoucherInput, 'lines' | 'number'> & {
 export type ParsedLine = LineIn & { signed: string };
 
 const bad = (msg: string, field?: string) => new AppError('BAD_REQUEST', msg, 400, field);
-
-export const isoDate = (v: unknown, field: string): string => {
-  const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + 'T00:00:00Z') : null;
-  if (!d || isNaN(+d) || d.toISOString().slice(0, 10) !== v) {
-    throw new AppError('INVALID_DATE', 'Enter a valid date (YYYY-MM-DD).', 400, field);
-  }
-  return v as string;
-};
 
 const text = (v: unknown, field: string, max = 500): string | undefined => {
   if (v === undefined || v === null || v === '') return undefined;

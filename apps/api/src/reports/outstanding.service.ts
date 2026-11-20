@@ -1,7 +1,7 @@
 import { parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
 import { sql, Transaction } from 'kysely';
 import type { DB } from '../db/database';
-import { ledgerBalance } from '../masters/ledgers.service';
+import { ledgerBalances } from './balances';
 
 export type Side = 'receivable' | 'payable';
 export interface Bill { billName: string; billDate: string; dueDate: string | null; pending: { dr: string; cr: string }; overdueDays: number }
@@ -48,6 +48,7 @@ export async function outstanding(tx: Transaction<DB>, companyId: string, side: 
     .where('l.company_id', '=', companyId)
     .where('g.behaves_as', '=', side === 'receivable' ? 'sundry_debtor' : 'sundry_creditor')
     .orderBy('l.name').execute();
+  const bal = await ledgerBalances(tx, companyId, { to: asOf });
   const bills = await openBills(tx, companyId, parties.map((p) => p.id), asOf);
 
   const buckets: Record<string, ReturnType<typeof parseMoney>> = { notDue: parseMoney("0.00"), d1_30: parseMoney("0.00"), d31_90: parseMoney("0.00"), d90Plus: parseMoney("0.00") };
@@ -55,7 +56,7 @@ export async function outstanding(tx: Transaction<DB>, companyId: string, side: 
   let groupBalance = parseMoney("0.00");
   const out = [];
   for (const p of parties) {
-    groupBalance = groupBalance.plus((await ledgerBalance(tx, p.id, asOf)).times(sign));
+    groupBalance = groupBalance.plus((bal.get(p.id) ?? parseMoney('0.00')).times(sign));
     const mine = bills.filter((b) => b.party === p.id);
     if (!mine.length) continue;
     let sum = parseMoney("0.00");

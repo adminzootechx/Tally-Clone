@@ -1,10 +1,7 @@
 import { parseMoney } from '@bahi/shared';
-import Decimal from 'decimal.js';
+import type Decimal from 'decimal.js';
 import { sql, Transaction } from 'kysely';
 import type { DB } from '../db/database';
-
-export const addDays = (d: string, n: number): string =>
-  new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 
 /**
  * Signed balance (Dr +, Cr -) of every ledger of the company, zero-balance ones included.

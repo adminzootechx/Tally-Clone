@@ -14,8 +14,8 @@ export class VouchersController {
     return r.voucher;
   }
 
-  // alter_any OR alter_own: checked in the service (the decorator takes one key).
-  @Put(':id')
+  // Any-of gate here; the own-vs-any ownership check stays in the service.
+  @Put(':id') @Requires('voucher.alter_any', 'voucher.alter_own')
   alter(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: unknown, @Headers('if-match') ifMatch?: string) {
     return this.svc.alter(ctx, id, b, ifMatch);
   }

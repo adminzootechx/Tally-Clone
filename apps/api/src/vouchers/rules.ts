@@ -7,9 +7,6 @@ export const niceDate = (d: string) => `${Number(d.slice(8, 10))} ${MONTHS[Numbe
 
 export const inr = (v: string) => formatINR(v);
 
-export const addDays = (d: string, days: number) =>
-  new Date(Date.parse(d + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
-
 /** Dates must be inside [books_from, locked_until]'s open side. Both args are YYYY-MM-DD or null. */
 export function checkDate(date: string, c: { booksFrom: string | null; lockedUntil: string | null }, newDate = true) {
   if (newDate && c.booksFrom && date < c.booksFrom) {

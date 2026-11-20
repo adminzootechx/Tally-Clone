@@ -3,23 +3,13 @@ import * as argon2 from 'argon2';
 import { randomBytes } from 'crypto';
 import { Kysely, sql, Transaction } from 'kysely';
 import { AppError } from '../common/app-error';
+import { emailOf, isUnique, str } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { Ctx, Public, RequestCtx } from './current';
 import { PERMISSIONS } from './permissions';
 import { hashToken } from './session.guard';
 
-export const str = (b: any, k: string, max = 200): string => {
-  const v = b?.[k];
-  if (typeof v !== 'string' || !v.trim()) throw new AppError('BAD_REQUEST', `${k} is required.`, 400, k);
-  if (v.trim().length > max) throw new AppError('BAD_REQUEST', `${k} is too long.`, 400, k);
-  return v.trim();
-};
-export const emailOf = (b: any): string => {
-  const e = str(b, 'email', 254).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new AppError('INVALID_EMAIL', 'Enter a valid email address.', 400, 'email');
-  return e;
-};
 export const checkPassword = (b: any): string => {
   const p = b?.password;
   if (typeof p === 'string' && p.length > 1024) throw new AppError('BAD_REQUEST', 'Use at most 1024 characters.', 400, 'password');
@@ -27,7 +17,6 @@ export const checkPassword = (b: any): string => {
   return p;
 };
 export const emailTaken = () => new AppError('EMAIL_TAKEN', 'An account with this email already exists.', 409, 'email');
-export const isUnique = (e: any) => e?.code === '23505';
 
 const INVALID = () => new AppError('INVALID_LOGIN', 'Email or password is wrong.', 401);
 const ttlHours = () => Number(process.env.SESSION_TTL_HOURS ?? 12);

@@ -3,11 +3,11 @@ import { Reflector } from '@nestjs/core';
 import { createHash } from 'crypto';
 import { Kysely, sql } from 'kysely';
 import { AppError } from '../common/app-error';
+import { UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { PERMISSIONS, Role } from './permissions';
 
-export const UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const hashToken = (t: string) => createHash('sha256').update(t).digest();
 
 @Injectable()
@@ -39,8 +39,8 @@ export class SessionGuard implements CanActivate {
       ctx.role = m.role;
     }
 
-    const need = this.reflector.getAllAndOverride<string>('requires', targets);
-    if (need && !(ctx.role && (PERMISSIONS[ctx.role as Role] as string[]).includes(need))) {
+    const need = this.reflector.getAllAndOverride<string[]>('requires', targets);
+    if (need && !(ctx.role && need.some((p) => (PERMISSIONS[ctx.role as Role] as string[]).includes(p)))) {
       throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
     }
     req.ctx = ctx;

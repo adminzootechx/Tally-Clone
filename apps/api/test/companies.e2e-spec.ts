@@ -104,6 +104,35 @@ describe('companies', () => {
     expect((await http(app).get(`/api/v1/companies/${o.id}/edit-log`).set(bearer(vt))).status).toBe(403);
   });
 
+  it('edit-log rejects a non-UUID entityId with 400', async () => {
+    const o = await create();
+    const r = await http(app).get(`/api/v1/companies/${o.id}/edit-log?entityId=nope`).set(bearer(o.token));
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatchObject({ code: 'BAD_REQUEST', field: 'entityId' });
+  });
+
+  it('member create / role change / remove are logged, without password data', async () => {
+    const o = await create();
+    const email = `lg${Date.now()}${n++}@t.test`;
+    const base = `/api/v1/companies/${o.id}`;
+    const uid = (await http(app).post(`${base}/members`).set(bearer(o.token)).send({ email, name: 'M', role: 'viewer', password: PW })).body.data.userId;
+    await http(app).patch(`${base}/members/${uid}`).set(bearer(o.token)).send({ role: 'accountant' });
+    await http(app).delete(`${base}/members/${uid}`).set(bearer(o.token));
+    const log = (await http(app).get(`${base}/edit-log?entity=membership&entityId=${uid}`).set(bearer(o.token))).body.data;
+    expect(log.map((l: any) => l.action).sort()).toEqual(['alter', 'create', 'delete']);
+    expect(JSON.stringify(log)).not.toMatch(/password/i);
+    expect(log.find((l: any) => l.action === 'alter')).toMatchObject({ before: { role: 'viewer' }, after: { role: 'accountant' } });
+  });
+
+  it('a member of company 1 only gets 404 on company 2 of the same org', async () => {
+    const o = await create();
+    const c2 = (await http(app).post('/api/v1/companies').set(bearer(o.token)).send({ name: 'Second', stateCode: '27', booksFrom: '2026-04-01' })).body.data.id;
+    const tok = await member(o, 'accountant');
+    expect((await http(app).get(`/api/v1/companies/${o.id}/groups`).set(bearer(tok))).status).toBe(200);
+    expect((await http(app).get(`/api/v1/companies/${c2}/groups`).set(bearer(tok))).status).toBe(404);
+    expect((await http(app).get(`/api/v1/companies/${c2}/reports/trial-balance`).set(bearer(tok))).status).toBe(404);
+  });
+
   it('bahi_app cannot update or delete edit_log', async () => {
     const { id } = await create();
     const org = (await admin.selectFrom('companies').select('org_id').where('id', '=', id).executeTakeFirstOrThrow()).org_id;

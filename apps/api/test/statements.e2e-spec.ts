@@ -55,6 +55,36 @@ describe('financial statements', () => {
     expect(d.rows.find((g: any) => g.name === 'Sales Accounts').closing).toEqual({ dr: '0.00', cr: '' });
   });
 
+  it('income/expense ledgers are per FY: statement opening and balance reset at FY start', async () => {
+    const t = await setup();
+    const same = await t.get(`/ledgers/${t.ledgers.rent}/statement?from=2026-07-01&to=2026-11-20`);
+    expect(same.body.data.opening).toEqual({ dr: '0.00', cr: '' });
+    expect(same.body.data.closing).toEqual({ dr: '25000.00', cr: '' });
+    const mid = await t.get(`/ledgers/${t.ledgers.rent}/statement?from=2026-08-01&to=2026-11-20`);
+    expect(mid.body.data.opening).toEqual({ dr: '25000.00', cr: '' });
+    const next = await t.get(`/ledgers/${t.ledgers.rent}/statement?from=2027-04-01&to=2027-05-01`);
+    expect(next.body.data.opening).toEqual({ dr: '0.00', cr: '' });
+    expect(next.body.data.closing).toEqual({ dr: '0.00', cr: '' });
+    const bal = (asOf: string) => http(app).get(`${t.base}/ledgers/${t.ledgers.rent}`).set({ Authorization: `Bearer ${t.token}` }).query({ asOf });
+    expect((await bal('2026-11-20')).body.data.balance).toEqual({ dr: '25000.00', cr: '' });
+    expect((await bal('2027-05-01')).body.data.balance).toEqual({ dr: '0.00', cr: '' });
+    // Asset ledgers stay cumulative.
+    const hdfc = await t.get(`/ledgers/${t.ledgers.hdfc}/statement?from=2027-04-01&to=2027-05-01`);
+    expect(hdfc.body.data.opening.dr).not.toBe('');
+  });
+
+  it('data_entry can open the day book; viewer too', async () => {
+    const t = await setup();
+    const mk = async (role: string) => {
+      const email = `db${Date.now()}${Math.random()}@t.test`;
+      await http(app).post(`${t.base}/members`).set({ Authorization: `Bearer ${t.token}` }).send({ email, name: 'M', role, password: 'correct horse battery' });
+      return (await http(app).post('/api/v1/auth/login').send({ email, password: 'correct horse battery' })).body.data.token as string;
+    };
+    expect((await t.get(`/reports/day-book?${Q}`, await mk('data_entry'))).status).toBe(200);
+    expect((await t.get(`/reports/day-book?${Q}`, await mk('viewer'))).status).toBe(200);
+    expect((await t.get(`/reports/trial-balance`, await mk('data_entry'))).status).toBe(403);
+  });
+
   it('ledger statement of HDFC', async () => {
     const t = await setup();
     const r = await t.get(`/ledgers/${t.ledgers.hdfc}/statement?${Q}`);

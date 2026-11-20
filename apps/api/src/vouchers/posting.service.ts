@@ -4,12 +4,12 @@ import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import type { RequestCtx } from '../auth/current';
 import { PERMISSIONS } from '../auth/permissions';
-import { UUID } from '../auth/session.guard';
 import { AppError } from '../common/app-error';
+import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { BillOut, isoDate, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
-import { addDays, checkDate, checkTypeRule, inr, mapDbError } from './rules';
+import { BillOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { checkDate, checkTypeRule, inr, mapDbError } from './rules';
 import { nextNumber } from './numbering';
 
 type Tx = Transaction<DB>;
@@ -72,7 +72,6 @@ export class PostingService {
   async alter(ctx: RequestCtx, id: string, body: unknown, ifMatch: string | undefined) {
     if (!UUID.test(id)) throw notFound();
     const perms = PERMISSIONS[ctx.role!] as string[];
-    if (!perms.includes('voucher.alter_any') && !perms.includes('voucher.alter_own')) throw this.forbidden();
     const version = Number(/^(?:W\/)?"?(\d+)"?$/.exec((ifMatch ?? '').trim())?.[1]);
     if (!ifMatch || !Number.isInteger(version)) throw new AppError('IF_MATCH_REQUIRED', 'Missing If-Match header.', 400);
     const { input, lines } = parseInput(body);

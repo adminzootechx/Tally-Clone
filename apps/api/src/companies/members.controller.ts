@@ -1,11 +1,12 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { Kysely, Transaction } from 'kysely';
-import { checkPassword, emailOf, emailTaken, isUnique, str } from '../auth/auth.controller';
+import { recordEdit } from '../audit/edit-log';
+import { checkPassword, emailTaken } from '../auth/auth.controller';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
-import { UUID } from '../auth/session.guard';
 import { Role, ROLES } from '../auth/permissions';
 import { AppError } from '../common/app-error';
+import { emailOf, isUnique, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 
@@ -21,7 +22,7 @@ const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
  * Locks the target's membership and the company's owner rows. Only owners may touch owners or grant
  * the owner role; the last owner can't be demoted or removed. `next` is the new role (undefined = removal).
  */
-async function guardTarget(tx: Transaction<DB>, ctx: RequestCtx, userId: string, next?: Role) {
+async function guardTarget(tx: Transaction<DB>, ctx: RequestCtx, userId: string, next?: Role): Promise<Role> {
   if (!UUID.test(userId)) throw notFound();
   const t = await tx.selectFrom('memberships').select('role')
     .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).forUpdate().executeTakeFirst();
@@ -32,6 +33,7 @@ async function guardTarget(tx: Transaction<DB>, ctx: RequestCtx, userId: string,
       .where('company_id', '=', ctx.companyId!).where('role', '=', 'owner').forUpdate().execute();
     if (owners.length === 1) throw new AppError('LAST_OWNER', 'A company needs at least one owner.', 409);
   }
+  return t.role;
 }
 
 @Controller('companies/:companyId/members')
@@ -56,6 +58,7 @@ export class MembersController {
           if (isUnique(e)) throw new AppError('ALREADY_MEMBER', 'This user is already a member of this company.', 409, 'email');
           throw e;
         }
+        await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'membership', entityId: u.id, action: 'create', after: { userId: u.id, email, role: r } });
         return { userId: u.id, email, role: r };
       });
     } catch (e) {
@@ -76,10 +79,11 @@ export class MembersController {
   async patch(@Ctx() ctx: RequestCtx, @Param('userId') userId: string, @Body() b: any) {
     const r = role(b);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      await guardTarget(tx, ctx, userId, r);
+      const was = await guardTarget(tx, ctx, userId, r);
       const res = await tx.updateTable('memberships').set({ role: r })
         .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).executeTakeFirst();
       if (!res.numUpdatedRows) throw new AppError('NOT_FOUND', 'Not found.', 404);
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'membership', entityId: userId, action: 'alter', before: { userId, role: was }, after: { userId, role: r } });
       return { userId, role: r };
     });
   }
@@ -87,10 +91,11 @@ export class MembersController {
   @Delete(':userId') @HttpCode(204) @Requires('users.manage')
   async remove(@Ctx() ctx: RequestCtx, @Param('userId') userId: string) {
     await withOrgTx(this.db, ctx.orgId, async (tx) => {
-      await guardTarget(tx, ctx, userId);
+      const was = await guardTarget(tx, ctx, userId);
       const res = await tx.deleteFrom('memberships')
         .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).executeTakeFirst();
       if (!res.numDeletedRows) throw new AppError('NOT_FOUND', 'Not found.', 404);
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'membership', entityId: userId, action: 'delete', before: { userId, role: was } });
     });
   }
 }
