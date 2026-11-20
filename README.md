@@ -16,6 +16,9 @@ pnpm db:migrate
 pnpm dev            # http://localhost:3000/api/v1/health
 ```
 
+`bahi_app` (the runtime DB role) is created without a password; `pnpm db:migrate` sets it from
+`BAHI_APP_PASSWORD` (see `.env.example`, dev value only) and it must match the password in `DATABASE_URL`.
+
 ## Testing
 
 ```sh

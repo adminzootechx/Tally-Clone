@@ -1,7 +1,8 @@
 do $$
 begin
   if not exists (select 1 from pg_roles where rolname = 'bahi_app') then
-    create role bahi_app login password 'bahi_app_dev' nobypassrls;
+    -- Passwordless here: migrate() sets the password from BAHI_APP_PASSWORD.
+    create role bahi_app login nobypassrls;
   end if;
   -- Owner of the auth security-definer functions. FORCE RLS binds table owners too, so the owner must
   -- explicitly BYPASSRLS (not rely on the migrator being superuser, e.g. on Neon/RDS).

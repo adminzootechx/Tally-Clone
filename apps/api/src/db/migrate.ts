@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { Client } from 'pg';
+import { Client, escapeLiteral } from 'pg';
 
 export async function migrate(): Promise<void> {
   const dir = join(__dirname, '../../migrations');
@@ -23,6 +23,10 @@ export async function migrate(): Promise<void> {
         await c.query('rollback');
         throw e;
       }
+    }
+    // The LOGIN role is created passwordless by 0001; the password comes from the environment, never from git.
+    if (process.env.BAHI_APP_PASSWORD) {
+      await c.query(`alter role bahi_app password ${escapeLiteral(process.env.BAHI_APP_PASSWORD)}`);
     }
   } finally {
     await c.end();
