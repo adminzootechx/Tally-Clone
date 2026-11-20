@@ -6,7 +6,7 @@ type Ts = ColumnType<Date, Date | string | undefined, Date | string>;
 export interface OrgsTable { id: Id; name: string; status: Generated<string>; created_at: Ts }
 export interface UsersTable {
   id: Id; org_id: string; name: string; email: string; password_hash: string;
-  status: Generated<string>; preferences: Generated<unknown>; created_at: Ts;
+  status: Generated<string>; preferences: Generated<unknown>; created_at: Ts; is_org_owner: Generated<boolean>;
 }
 export interface SessionsTable { id: Id; org_id: string; user_id: string; token_hash: Buffer; expires_at: Date | string }
 export interface CompaniesTable {
