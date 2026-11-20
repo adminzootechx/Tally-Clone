@@ -215,3 +215,11 @@ export async function groupSummary(tx: Tx, companyId: string, groupId: string, a
     ledgers: (c.own.get(g.id) ?? []).filter((l) => l.id !== skip).map((l) => ({ ledgerId: l.id, name: l.name, closing: fmt(bal.get(l.id) ?? ZERO()) })),
   };
 }
+
+/** Income and expense totals (side-positive) over [from, to]; netProfit of profitLoss() is income − expense of these. */
+export async function incomeExpense(tx: Tx, companyId: string, from: string, to: string) {
+  const c = await chart(tx, companyId);
+  const mov = await ledgerBalances(tx, companyId, { from, to });
+  const tot = (n: 'income' | 'expense') => sum(c.ledgers.filter((l) => c.nature.get(l.id) === n).map((l) => mov.get(l.id) ?? ZERO()));
+  return { income: tot('income').neg(), expense: tot('expense') };
+}

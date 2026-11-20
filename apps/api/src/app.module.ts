@@ -8,12 +8,13 @@ import { EnvelopeFilter } from './common/envelope.filter';
 import { EnvelopeInterceptor } from './common/envelope.interceptor';
 import { DatabaseModule } from './db/database';
 import { MastersController } from './masters/masters.controller';
+import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
 import { HealthController } from './health.controller';
 
 @Module({
-  imports: [DatabaseModule, VouchersModule, ReportsModule],
+  imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
   controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController],
   providers: [
     { provide: APP_GUARD, useClass: SessionGuard },

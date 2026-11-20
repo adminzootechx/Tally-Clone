@@ -18,7 +18,7 @@ const dateOf = (v: unknown, field = 'asOf'): string => {
   }
   return v as string;
 };
-const asOfOf = (v: unknown) => dateOf(v);
+export const asOfOf = (v: unknown) => dateOf(v);
 const rangeOf = (from: unknown, to: unknown) => {
   const f = dateOf(from, 'from'), t = dateOf(to, 'to');
   if (f > t) throw new AppError('INVALID_RANGE', 'From date must not be after To date.', 400, 'from');
