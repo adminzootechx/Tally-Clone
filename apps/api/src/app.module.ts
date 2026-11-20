@@ -2,6 +2,7 @@ import { INestApplication, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { AuthController } from './auth/auth.controller';
 import { SessionGuard } from './auth/session.guard';
+import { CompaniesController } from './companies/companies.controller';
 import { MembersController } from './companies/members.controller';
 import { EnvelopeFilter } from './common/envelope.filter';
 import { EnvelopeInterceptor } from './common/envelope.interceptor';
@@ -10,7 +11,7 @@ import { HealthController } from './health.controller';
 
 @Module({
   imports: [DatabaseModule],
-  controllers: [HealthController, AuthController, MembersController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController],
   providers: [
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_FILTER, useClass: EnvelopeFilter },

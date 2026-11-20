@@ -210,5 +210,11 @@ describe('auth', () => {
     });
   });
 
-  it.todo('signup -> POST /companies -> /me lists the company as owner (Task 5)');
+  it('signup -> POST /companies -> /me lists the company as owner', async () => {
+    const { token } = await signup();
+    const c = await http(app).post('/api/v1/companies').set(bearer(token)).send({ name: 'Acme', stateCode: '27', booksFrom: '2026-04-01' });
+    expect(c.status).toBe(201);
+    const me = await http(app).get('/api/v1/me').set(bearer(token));
+    expect(me.body.data.companies).toMatchObject([{ id: c.body.data.id, name: 'Acme', role: 'owner' }]);
+  });
 });

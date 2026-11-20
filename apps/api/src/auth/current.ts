@@ -8,6 +8,7 @@ export interface RequestCtx {
   /** Set only on routes with a :companyId param. */
   companyId?: string;
   role?: Role;
+  ip?: string;
 }
 
 export const Ctx = createParamDecorator(

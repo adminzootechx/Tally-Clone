@@ -1,0 +1,17 @@
+import { Transaction } from 'kysely';
+import type { RequestCtx } from '../auth/current';
+import type { DB } from '../db/database';
+
+export type EditEntity = 'voucher' | 'ledger' | 'group' | 'company' | 'membership';
+
+export async function recordEdit(
+  tx: Transaction<DB>,
+  ctx: RequestCtx,
+  e: { companyId: string; entity: EditEntity; entityId: string; action: 'create' | 'alter' | 'cancel' | 'delete'; before?: unknown; after?: unknown },
+): Promise<void> {
+  const j = (v: unknown) => (v === undefined ? null : JSON.stringify(v));
+  await tx.insertInto('edit_log').values({
+    org_id: ctx.orgId, company_id: e.companyId, entity: e.entity, entity_id: e.entityId, action: e.action,
+    before: j(e.before), after: j(e.after), actor_user_id: ctx.userId, ip: ctx.ip ?? null,
+  }).execute();
+}

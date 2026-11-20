@@ -24,6 +24,31 @@ export interface GstRegistrationsTable {
   state_name: string; reg_type: string; label: string | null; active: Generated<boolean>;
 }
 
+type Nature = 'asset' | 'liability' | 'income' | 'expense';
+export interface GroupsTable {
+  id: Id; org_id: string; company_id: string; name: string; parent_id: string | null; nature: Nature;
+  affects_gross_profit: Generated<boolean>;
+  behaves_as: 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes' | null; is_system: Generated<boolean>;
+}
+export interface LedgersTable {
+  id: Id; org_id: string; company_id: string; group_id: string; name: string; alias: string | null; code: string | null;
+  opening_amount: Generated<string>; billwise: Generated<boolean>; default_credit_days: number | null;
+  credit_limit: string | null; cost_centre_applicable: Generated<boolean>; gstin: string | null;
+  party_state_code: string | null; bank_account_no_last4: string | null; reconciled_upto: string | null;
+  active: Generated<boolean>; is_system: Generated<boolean>;
+}
+export interface VoucherTypesTable {
+  id: Id; org_id: string; company_id: string;
+  base_type: 'contra' | 'payment' | 'receipt' | 'journal' | 'sales' | 'purchase' | 'credit_note' | 'debit_note';
+  name: string; prefix: string; numbering: Generated<'auto' | 'manual'>;
+  source_app_id: string | null; gst_registration_id: string | null;
+}
+export interface EditLogTable {
+  id: Id; org_id: string; company_id: string; entity: string; entity_id: string; action: string;
+  before: unknown | null; after: unknown | null; actor_user_id: string | null; actor_app_id: string | null;
+  ip: string | null; at: Generated<Date>;
+}
+
 export interface DB {
   orgs: OrgsTable;
   users: UsersTable;
@@ -31,4 +56,8 @@ export interface DB {
   companies: CompaniesTable;
   memberships: MembershipsTable;
   gst_registrations: GstRegistrationsTable;
+  groups: GroupsTable;
+  ledgers: LedgersTable;
+  voucher_types: VoucherTypesTable;
+  edit_log: EditLogTable;
 }

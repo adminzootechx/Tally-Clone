@@ -25,7 +25,7 @@ export class SessionGuard implements CanActivate {
     const { rows } = await sql<{ id: string; org_id: string; user_id: string }>`
       select * from auth_find_session(${hashToken(token)})`.execute(this.db);
     if (!rows[0]) throw unauth();
-    const ctx: any = { userId: rows[0].user_id, orgId: rows[0].org_id, sessionId: rows[0].id };
+    const ctx: any = { userId: rows[0].user_id, orgId: rows[0].org_id, sessionId: rows[0].id, ip: req.ip };
 
     const companyId = req.params?.companyId;
     if (companyId !== undefined) {
