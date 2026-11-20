@@ -7,6 +7,7 @@ export async function migrate(): Promise<void> {
   const c = new Client({ connectionString: process.env.DATABASE_URL_MIGRATOR });
   await c.connect();
   try {
+    await c.query('select pg_advisory_lock(727274)');
     await c.query(
       'create table if not exists _migrations(name text primary key, applied_at timestamptz not null default now())',
     );
