@@ -13,7 +13,7 @@ export const DB = 'DB';
     {
       provide: DB,
       useFactory: () => {
-        const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+        const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: Number(process.env.PG_POOL_MAX ?? 10) });
         pool.on('error', (e) => console.error('pg pool error', e));
         return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
       },

@@ -43,6 +43,26 @@ export interface VoucherTypesTable {
   name: string; prefix: string; numbering: Generated<'auto' | 'manual'>;
   source_app_id: string | null; gst_registration_id: string | null;
 }
+export interface VouchersTable {
+  id: Id; org_id: string; company_id: string; voucher_type_id: string; number: string; fy: string; date: string;
+  narration: string | null; party_ledger_id: string | null; gst_registration_id: string | null;
+  place_of_supply: string | null; mode: Generated<'accounting' | 'invoice'>; status: Generated<'active' | 'cancelled'>;
+  source: Generated<'ui' | 'api'>; source_app_id: string | null; external_ref: string | null;
+  idempotency_key: string | null; created_by_user_id: string | null; created_at: Ts; updated_at: Ts; version: Generated<number>;
+}
+export interface VoucherEntriesTable {
+  id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; ledger_id: string;
+  amount: string; line_narration: string | null; bank_date: string | null; instrument_no: string | null;
+  instrument_date: string | null;
+}
+export interface BillAllocationsTable {
+  id: Id; org_id: string; company_id: string; entry_id: string; party_ledger_id: string;
+  kind: 'new_ref' | 'agst_ref' | 'advance' | 'on_account'; bill_name: string; bill_date: string;
+  due_date: string | null; amount: string;
+}
+export interface VoucherNumberSeqTable {
+  org_id: string; company_id: string; voucher_type_id: string; fy: string; next_no: Generated<number>;
+}
 export interface EditLogTable {
   id: Id; org_id: string; company_id: string; entity: string; entity_id: string; action: string;
   before: unknown | null; after: unknown | null; actor_user_id: string | null; actor_app_id: string | null;
@@ -59,5 +79,9 @@ export interface DB {
   groups: GroupsTable;
   ledgers: LedgersTable;
   voucher_types: VoucherTypesTable;
+  vouchers: VouchersTable;
+  voucher_entries: VoucherEntriesTable;
+  bill_allocations: BillAllocationsTable;
+  voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
 }

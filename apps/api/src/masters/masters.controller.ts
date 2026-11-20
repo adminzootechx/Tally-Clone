@@ -217,7 +217,8 @@ export class MastersController {
       const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!before) throw notFound();
       if (before.isSystem) throw new AppError('SYSTEM_LEDGER', "Built-in ledgers can't be deleted.", 409);
-      // Task 8: throw 409 LEDGER_IN_USE ("This ledger has vouchers. Mark it inactive instead.") when voucher_entries exist.
+      const used = await tx.selectFrom('voucher_entries').select('id').where('ledger_id', '=', id).limit(1).executeTakeFirst();
+      if (used) throw new AppError('LEDGER_IN_USE', 'This ledger has vouchers. Mark it inactive instead.', 409);
       await tx.updateTable('ledgers').set({ active: false }).where('id', '=', id).execute();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'delete', before, after: { ...before, active: false } });
       return { id };
