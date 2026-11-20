@@ -3,10 +3,17 @@ begin
   if not exists (select 1 from pg_roles where rolname = 'bahi_app') then
     create role bahi_app login password 'bahi_app_dev' nobypassrls;
   end if;
+  -- Owner of the auth security-definer functions. FORCE RLS binds table owners too, so the owner must
+  -- explicitly BYPASSRLS (not rely on the migrator being superuser, e.g. on Neon/RDS).
+  if not exists (select 1 from pg_roles where rolname = 'bahi_owner') then
+    create role bahi_owner nologin bypassrls;
+  end if;
 end $$;
 
 grant usage on schema public to bahi_app;
 alter default privileges in schema public grant select, insert, update, delete on tables to bahi_app;
+alter default privileges in schema public revoke execute on functions from public;
+grant usage on schema public to bahi_owner;
 create extension if not exists pg_trgm;
 
 create extension if not exists citext;
@@ -26,15 +33,17 @@ create table users (
   password_hash text not null,
   status text not null default 'active',
   preferences jsonb not null default '{}',
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  unique (org_id, id)
 );
 
 create table sessions (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id),
-  user_id uuid not null references users(id),
+  user_id uuid not null,
   token_hash bytea not null unique,
   expires_at timestamptz not null
+  ,foreign key (org_id, user_id) references users(org_id, id)
 );
 
 create table companies (
@@ -48,30 +57,34 @@ create table companies (
   locked_until date,
   credit_limit_mode text not null default 'warn' check (credit_limit_mode in ('warn','block')),
   state_code char(2),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  unique (org_id, id)
 );
 
 create table memberships (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id),
-  user_id uuid not null references users(id),
-  company_id uuid not null references companies(id),
+  user_id uuid not null,
+  company_id uuid not null,
   role text not null check (role in ('owner','admin','accountant','data_entry','viewer','auditor')),
   gst_registration_ids uuid[],
   voucher_type_ids uuid[],
-  unique (user_id, company_id)
+  unique (user_id, company_id),
+  foreign key (org_id, user_id) references users(org_id, id),
+  foreign key (org_id, company_id) references companies(org_id, id)
 );
 
 create table gst_registrations (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id),
-  company_id uuid not null references companies(id),
+  company_id uuid not null,
   gstin char(15) not null unique,
   state_code char(2) not null,
   state_name text not null,
   reg_type text not null,
   label text,
-  active boolean not null default true
+  active boolean not null default true,
+  foreign key (org_id, company_id) references companies(org_id, id)
 );
 
 alter table orgs enable row level security;
@@ -92,7 +105,7 @@ begin
   end loop;
 end $$;
 
--- Pre-auth lookups: the org is unknown, so these bypass RLS as the (superuser) owner.
+-- Pre-auth lookups: the org is unknown, so these bypass RLS as bahi_owner (BYPASSRLS).
 create function auth_find_user(p_email citext)
 returns table(id uuid, org_id uuid, password_hash text, status text)
 language sql security definer set search_path = public, pg_temp as
@@ -110,3 +123,10 @@ $$ insert into orgs(name) values (p_name) returning id $$;
 
 revoke all on function auth_find_user(citext), auth_find_session(bytea), auth_create_org(text) from public;
 grant execute on function auth_find_user(citext), auth_find_session(bytea), auth_create_org(text) to bahi_app;
+
+alter function auth_find_user(citext) owner to bahi_owner;
+alter function auth_find_session(bytea) owner to bahi_owner;
+alter function auth_create_org(text) owner to bahi_owner;
+grant select on orgs, users, sessions to bahi_owner;
+grant insert on orgs to bahi_owner;
+revoke update, delete on orgs from bahi_app;
