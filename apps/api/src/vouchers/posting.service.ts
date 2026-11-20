@@ -1,0 +1,331 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { fyOf, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
+import { Kysely, sql, Transaction } from 'kysely';
+import { recordEdit } from '../audit/edit-log';
+import type { RequestCtx } from '../auth/current';
+import { PERMISSIONS } from '../auth/permissions';
+import { UUID } from '../auth/session.guard';
+import { AppError } from '../common/app-error';
+import { DB } from '../db/database';
+import { withOrgTx } from '../db/tx';
+import { BillOut, isoDate, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { addDays, checkDate, checkTypeRule, inr, mapDbError } from './rules';
+import { nextNumber } from './numbering';
+
+type Tx = Transaction<DB>;
+type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number };
+type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string };
+
+const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
+const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
+
+const VROW = (tx: Tx) => tx.selectFrom('vouchers').select([
+  'id', 'voucher_type_id', 'number', 'fy', 'narration', 'party_ledger_id', 'status', 'source', 'version',
+  'created_by_user_id', ymd('date').as('date'),
+]);
+type VRow = Awaited<ReturnType<ReturnType<typeof VROW>['executeTakeFirstOrThrow']>>;
+
+@Injectable()
+export class PostingService {
+  constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
+
+  // ---------- create ----------
+  async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
+    if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
+    const { input, lines } = parseInput(body);
+    const companyId = ctx.companyId!;
+    const find = (tx: Tx) => tx.selectFrom('vouchers').select('id')
+      .where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
+    try {
+      return await withOrgTx(this.db, ctx.orgId, async (tx) => {
+        const co = await this.lockCompany(tx, ctx);
+        const seen = await find(tx);
+        if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+
+        const p = await this.prepare(tx, ctx, input, lines, co);
+        const number = p.type.numbering === 'auto'
+          ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: p.type.id, fy: p.fy, prefix: p.type.prefix })
+          : this.manualNumber(input);
+        const { id } = await this.guardNumber(p.type.name, p.fy, number, () => tx.insertInto('vouchers').values({
+          org_id: ctx.orgId, company_id: companyId, voucher_type_id: p.type.id, number, fy: p.fy, date: input.date,
+          narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
+          mode: 'accounting', source: 'ui', idempotency_key: key, created_by_user_id: ctx.userId,
+        }).returning('id').executeTakeFirstOrThrow());
+        await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+        const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
+        await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'create', after: voucher });
+        return { created: true, voucher };
+      });
+    } catch (e: any) {
+      if (e?.code === '23505' && String(e.constraint).includes('idempotency_key')) {
+        return withOrgTx(this.db, ctx.orgId, async (tx) => {
+          const seen = await find(tx);
+          if (!seen) throw e;
+          return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+        });
+      }
+      return mapDbError(e);
+    }
+  }
+
+  // ---------- alter ----------
+  async alter(ctx: RequestCtx, id: string, body: unknown, ifMatch: string | undefined) {
+    if (!UUID.test(id)) throw notFound();
+    const perms = PERMISSIONS[ctx.role!] as string[];
+    if (!perms.includes('voucher.alter_any') && !perms.includes('voucher.alter_own')) throw this.forbidden();
+    const version = Number(/^(?:W\/)?"?(\d+)"?$/.exec((ifMatch ?? '').trim())?.[1]);
+    if (!ifMatch || !Number.isInteger(version)) throw new AppError('IF_MATCH_REQUIRED', 'Missing If-Match header.', 400);
+    const { input, lines } = parseInput(body);
+    const companyId = ctx.companyId!;
+    try {
+      return await withOrgTx(this.db, ctx.orgId, async (tx) => {
+        const co = await this.lockCompany(tx, ctx);
+        const old = await VROW(tx).where('id', '=', id).where('company_id', '=', companyId).forUpdate().executeTakeFirst();
+        if (!old) throw notFound();
+        if (!perms.includes('voucher.alter_any') && old.created_by_user_id !== ctx.userId) throw this.forbidden();
+        this.checkEditable(old);
+        if (old.version !== version) this.conflict();
+        if (input.voucherTypeId !== old.voucher_type_id) {
+          throw new AppError('VOUCHER_TYPE_CHANGE', "A voucher's type can't be changed.", 400, 'voucherTypeId');
+        }
+        checkDate(old.date, co, false);
+        const p = await this.prepare(tx, ctx, input, lines, co, id);
+        if (p.type.numbering === 'auto' && p.fy !== old.fy) {
+          throw new AppError('FY_CHANGE', 'Move this voucher within its financial year, or cancel it and enter a new one.', 400, 'date');
+        }
+        const before = await this.render(tx, ctx, old);
+        const number = p.type.numbering === 'auto' ? old.number : (input.number ?? old.number);
+        await this.guardNumber(p.type.name, p.fy, number, () => tx.updateTable('vouchers').set({
+          number, fy: p.fy, date: input.date, narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
+          version: sql`version + 1`, updated_at: sql`now()`,
+        }).where('id', '=', id).execute());
+        // Entries are never re-parented (DB trigger): replace them. Bill allocations cascade.
+        await tx.deleteFrom('voucher_entries').where('voucher_id', '=', id).execute();
+        await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+        const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
+        await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'alter', before, after });
+        return after;
+      });
+    } catch (e) {
+      return mapDbError(e);
+    }
+  }
+
+  // ---------- cancel ----------
+  cancel(ctx: RequestCtx, id: string) {
+    if (!UUID.test(id)) throw notFound();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const co = await this.lockCompany(tx, ctx);
+      const old = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+      if (!old) throw notFound();
+      this.checkEditable(old);
+      checkDate(old.date, co, false);
+      const before = await this.render(tx, ctx, old);
+      await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })
+        .where('id', '=', id).execute();
+      const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
+      return after;
+    });
+  }
+
+  // ---------- read ----------
+  get(ctx: RequestCtx, id: string) {
+    if (!UUID.test(id)) throw notFound();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => this.render(tx, ctx, await this.row(tx, ctx, id)));
+  }
+
+  async list(ctx: RequestCtx, q: Record<string, string | undefined>) {
+    const limit = Math.min(Math.max(parseInt(q.limit ?? '50', 10) || 50, 1), 200);
+    const sort = q.sort ?? '-created_at';
+    if (!['-created_at', 'created_at', 'date', '-date'].includes(sort)) throw new AppError('BAD_REQUEST', 'Unknown sort.', 400, 'sort');
+    const col = sort.replace('-', '') === 'date' ? 'date' : 'created_at';
+    const desc = sort.startsWith('-');
+    const from = q.from ? isoDate(q.from, 'from') : null, to = q.to ? isoDate(q.to, 'to') : null;
+    if (q.typeId && !UUID.test(q.typeId)) throw new AppError('BAD_REQUEST', 'Unknown voucher type.', 400, 'typeId');
+    let cur: [string, string] | null = null;
+    if (q.cursor) {
+      try {
+        const c = JSON.parse(Buffer.from(q.cursor, 'base64url').toString());
+        if (typeof c[0] !== 'string' || !UUID.test(c[1])) throw 0;
+        cur = [c[0], c[1]];
+      } catch { throw new AppError('BAD_CURSOR', 'Invalid cursor.', 400, 'cursor'); }
+    }
+    const key = sql.raw(`v.${col}`), dir = sql.raw(desc ? 'desc' : 'asc');
+    const cast = sql.raw(col === 'date' ? 'date' : 'timestamptz');
+    const rows = await withOrgTx(this.db, ctx.orgId, async (tx) => (await sql<any>`
+      select v.id, to_char(v.date, 'YYYY-MM-DD') as date, t.name as "typeName", t.base_type as "baseType", v.number, v.status,
+        coalesce(pl.name, (select l.name from voucher_entries e join ledgers l on l.id = e.ledger_id
+                           where e.voucher_id = v.id and e.amount > 0 order by e.line_no limit 1)) as party,
+        case when v.source = 'api' then 'API' else u.name end as "enteredBy",
+        (select coalesce(sum(e.amount), 0) from voucher_entries e where e.voucher_id = v.id and e.amount > 0) as amount,
+        ${key}::text as sortkey
+      from vouchers v
+      join voucher_types t on t.id = v.voucher_type_id
+      left join ledgers pl on pl.id = v.party_ledger_id
+      left join users u on u.id = v.created_by_user_id
+      where v.company_id = ${ctx.companyId!}
+        ${from ? sql`and v.date >= ${from}::date` : sql``}
+        ${to ? sql`and v.date <= ${to}::date` : sql``}
+        ${q.typeId ? sql`and v.voucher_type_id = ${q.typeId}::uuid` : sql``}
+        ${cur ? sql`and (${key}, v.id) ${sql.raw(desc ? '<' : '>')} (${cur[0]}::${cast}, ${cur[1]}::uuid)` : sql``}
+      order by ${key} ${dir}, v.id ${dir}
+      limit ${limit + 1}`.execute(tx)).rows);
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    const nextCursor = rows.length > limit ? Buffer.from(JSON.stringify([last.sortkey, last.id])).toString('base64url') : null;
+    return { data: page.map(({ sortkey, ...r }: any) => r), meta: { nextCursor } };
+  }
+
+  // ---------- internals ----------
+  private forbidden = () => new AppError('FORBIDDEN', "You don't have access to do this.", 403);
+  private conflict(): never {
+    throw new AppError('VERSION_CONFLICT', 'Someone else changed this voucher. Reload to see their version.', 409);
+  }
+  private checkEditable(v: VRow) {
+    if (v.status === 'cancelled') throw new AppError('VOUCHER_CANCELLED', "This voucher is cancelled and can't be changed.", 409);
+    if (v.source === 'api') throw new AppError('API_VOUCHER_READONLY', 'Correct this in the app that posted it, or post a journal.', 409);
+  }
+  private manualNumber(input: VoucherInput): string {
+    if (!input.number) throw new AppError('NUMBER_REQUIRED', 'Enter a voucher number.', 400, 'number');
+    return input.number;
+  }
+  private async guardNumber<T>(typeName: string, fy: string, number: string, fn: () => Promise<T>): Promise<T> {
+    try { return await fn(); } catch (e: any) {
+      if (e?.code === '23505' && String(e.constraint).includes('fy_number')) {
+        throw new AppError('NUMBER_TAKEN', `${number} is already used in ${typeName} for FY ${fy}.`, 400, 'number');
+      }
+      throw e;
+    }
+  }
+
+  /** Locks the company row (serialises posting) and returns its date rules. */
+  private async lockCompany(tx: Tx, ctx: RequestCtx): Promise<Company> {
+    const c = await tx.selectFrom('companies')
+      .select([ymd('books_from').as('booksFrom'), ymd('locked_until').as('lockedUntil'), 'fy_start_month as fyStartMonth'])
+      .where('id', '=', ctx.companyId!).forUpdate().executeTakeFirstOrThrow();
+    return c;
+  }
+
+  private async row(tx: Tx, ctx: RequestCtx, id: string) {
+    const r = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (!r) throw notFound();
+    return r;
+  }
+
+  /** All validation shared by create and alter; returns bill allocations per line. */
+  private async prepare(tx: Tx, ctx: RequestCtx, input: VoucherInput, lines: ParsedLine[], co: Company, excludeId?: string) {
+    const companyId = ctx.companyId!;
+    checkDate(input.date, co);
+    const type = await tx.selectFrom('voucher_types').select(['id', 'base_type', 'name', 'prefix', 'numbering'])
+      .where('id', '=', input.voucherTypeId).where('company_id', '=', companyId).executeTakeFirst();
+    if (!type) throw new AppError('VOUCHER_TYPE_NOT_FOUND', 'Voucher type not found.', 404, 'voucherTypeId');
+
+    const ids = [...new Set([...lines.map((l) => l.ledgerId), ...(input.partyLedgerId ? [input.partyLedgerId] : [])])];
+    const found = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
+      .select(['l.id', 'l.name', 'l.billwise', 'l.default_credit_days', 'g.behaves_as'])
+      .where('l.company_id', '=', companyId).where('l.active', '=', true).where('l.id', 'in', ids).execute();
+    const byId = new Map(found.map((l) => [l.id, l]));
+    lines.forEach((l, i) => {
+      if (!byId.has(l.ledgerId)) throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, `lines[${i}].ledgerId`);
+    });
+    if (input.partyLedgerId && !byId.has(input.partyLedgerId)) {
+      throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, 'partyLedgerId');
+    }
+    checkTypeRule(type.base_type, lines.map((l) => byId.get(l.ledgerId)!.behaves_as));
+
+    const allocs: Alloc[][] = [];
+    for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, input.date, lines[i], i, byId.get(lines[i].ledgerId)!, excludeId));
+    return { type, fy: fyOf(input.date, co.fyStartMonth).label, allocs };
+  }
+
+  private async bills(tx: Tx, companyId: string, date: string, l: ParsedLine, i: number,
+    led: { billwise: boolean; default_credit_days: number | null }, excludeId?: string): Promise<Alloc[]> {
+    const f = `lines[${i}]`;
+    const bills = l.bills ?? [];
+    const signed = parseMoney(l.signed), neg = signed.isNegative(), abs = signed.abs();
+    if (!led.billwise) {
+      if (bills.length) throw new AppError('BILLS_NOT_ALLOWED', "This ledger isn't tracked bill by bill.", 400, `${f}.bills`);
+      return [];
+    }
+    // Tally behaviour: a bill-wise line with no bills is parked on account.
+    if (!bills.length) return [{ kind: 'on_account', bill_name: 'On Account', bill_date: date, due_date: null, amount: l.signed }];
+    const sum = bills.reduce((s, b) => s.plus(parseMoney(b.amount)), parseMoney('0'));
+    if (!sum.eq(abs)) {
+      throw new AppError('BILL_ALLOC_MISMATCH',
+        `Bill amounts add up to ${inr(toMoneyString(sum))}, but the line is ${inr(toMoneyString(abs))}.`, 400, `${f}.bills`);
+    }
+    const out: Alloc[] = [];
+    for (let m = 0; m < bills.length; m++) {
+      const b = bills[m], bf = `${f}.bills[${m}].billName`;
+      const amount = toMoneyString(neg ? parseMoney(b.amount).neg() : parseMoney(b.amount));
+      if (b.kind === 'on_account') {
+        out.push({ kind: b.kind, bill_name: b.billName ?? 'On Account', bill_date: date, due_date: null, amount });
+        continue;
+      }
+      if (!b.billName) throw new AppError('BILL_NAME_REQUIRED', 'Enter a bill name.', 400, bf);
+      if (b.kind === 'agst_ref') {
+        const { open } = await tx.selectFrom('bill_allocations as ba')
+          .innerJoin('voucher_entries as e', 'e.id', 'ba.entry_id').innerJoin('vouchers as v', 'v.id', 'e.voucher_id')
+          .select(sql<string>`coalesce(sum(ba.amount), 0)`.as('open'))
+          .where('ba.company_id', '=', companyId).where('ba.party_ledger_id', '=', l.ledgerId)
+          .where('ba.bill_name', '=', b.billName).where('v.status', '=', 'active')
+          .$if(!!excludeId, (q) => q.where('v.id', '<>', excludeId!)).executeTakeFirstOrThrow();
+        if (parseMoney(String(open)).isZero()) {
+          throw new AppError('BILL_NOT_FOUND', `No open bill ${b.billName} for this party.`, 400, bf);
+        }
+      }
+      const due = b.kind === 'new_ref'
+        ? (b.dueDate ?? (led.default_credit_days != null ? addDays(date, led.default_credit_days) : null)) : (b.dueDate ?? null);
+      out.push({ kind: b.kind, bill_name: b.billName, bill_date: date, due_date: due, amount });
+    }
+    return out;
+  }
+
+  private async insertLines(tx: Tx, ctx: RequestCtx, voucherId: string, _date: string, allocs: Alloc[][], lines: ParsedLine[]) {
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const { id } = await tx.insertInto('voucher_entries').values({
+        org_id: ctx.orgId, company_id: ctx.companyId!, voucher_id: voucherId, line_no: i + 1, ledger_id: l.ledgerId,
+        amount: l.signed, line_narration: l.narration ?? null, instrument_no: l.instrumentNo ?? null,
+        instrument_date: l.instrumentDate ?? null,
+      }).returning('id').executeTakeFirstOrThrow();
+      if (allocs[i].length) {
+        await tx.insertInto('bill_allocations').values(allocs[i].map((a) => ({
+          org_id: ctx.orgId, company_id: ctx.companyId!, entry_id: id, party_ledger_id: l.ledgerId,
+          kind: a.kind as any, bill_name: a.bill_name, bill_date: a.bill_date, due_date: a.due_date, amount: a.amount,
+        }))).execute();
+      }
+    }
+  }
+
+  private async render(tx: Tx, ctx: RequestCtx, v: VRow): Promise<VoucherOut> {
+    const entries = await tx.selectFrom('voucher_entries as e').innerJoin('ledgers as l', 'l.id', 'e.ledger_id')
+      .select(['e.id', 'e.ledger_id', 'l.name', 'e.amount', 'e.line_narration', 'e.instrument_no', ymd('e.instrument_date').as('instrument_date')])
+      .where('e.voucher_id', '=', v.id).orderBy('e.line_no').execute();
+    const allocs = entries.length
+      ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', ymd('due_date').as('due_date')])
+        .where('entry_id', 'in', entries.map((e) => e.id)).orderBy('bill_name').execute()
+      : [];
+    let dr = parseMoney('0'), cr = parseMoney('0');
+    const lines = entries.map((e): LineOut => {
+      const a = parseMoney(e.amount);
+      if (a.isNegative()) cr = cr.plus(a.neg()); else dr = dr.plus(a);
+      const bills: BillOut[] = allocs.filter((x) => x.entry_id === e.id).map((x) => ({
+        kind: x.kind, billName: x.bill_name, dueDate: x.due_date, amount: toMoneyString(parseMoney(x.amount).abs()),
+      }));
+      return {
+        ledgerId: e.ledger_id, ledgerName: e.name, ...splitDrCr(e.amount), bills,
+        ...(e.line_narration ? { narration: e.line_narration } : {}),
+        ...(e.instrument_no ? { instrumentNo: e.instrument_no } : {}),
+        ...(e.instrument_date ? { instrumentDate: e.instrument_date } : {}),
+      };
+    });
+    return {
+      id: v.id, voucherTypeId: v.voucher_type_id, number: v.number, fy: v.fy, date: v.date,
+      ...(v.narration ? { narration: v.narration } : {}), ...(v.party_ledger_id ? { partyLedgerId: v.party_ledger_id } : {}),
+      status: v.status, version: v.version, source: v.source, warnings: [], lines,
+      totals: { dr: toMoneyString(dr), cr: toMoneyString(cr) },
+    };
+  }
+}
