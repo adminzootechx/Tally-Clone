@@ -2,8 +2,9 @@ import { Global, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import { Kysely, PostgresDialect } from 'kysely';
 import { Pool } from 'pg';
 
-// Tables are added to this interface by later tasks.
-export interface DB {}
+import type { DB as Schema } from './schema';
+
+export type DB = Schema;
 export const DB = 'DB';
 
 @Global()
