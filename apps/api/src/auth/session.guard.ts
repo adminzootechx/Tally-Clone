@@ -5,7 +5,7 @@ import { Kysely, sql } from 'kysely';
 import { AppError } from '../common/app-error';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { PERMISSIONS } from './permissions';
+import { PERMISSIONS, Role } from './permissions';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const hashToken = (t: string) => createHash('sha256').update(t).digest();
@@ -40,7 +40,7 @@ export class SessionGuard implements CanActivate {
     }
 
     const need = this.reflector.getAllAndOverride<string>('requires', targets);
-    if (need && !(ctx.role && (PERMISSIONS[ctx.role] as string[]).includes(need))) {
+    if (need && !(ctx.role && (PERMISSIONS[ctx.role as Role] as string[]).includes(need))) {
       throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
     }
     req.ctx = ctx;
