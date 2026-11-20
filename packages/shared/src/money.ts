@@ -1,6 +1,6 @@
 import Decimal from 'decimal.js';
 
-Decimal.set({ rounding: Decimal.ROUND_HALF_UP });
+Decimal.set({ rounding: Decimal.ROUND_HALF_UP, precision: 40 });
 
 /** AppError-compatible: apps/api maps `code` to the error envelope. */
 export class MoneyError extends Error {
