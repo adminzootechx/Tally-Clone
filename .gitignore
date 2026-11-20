@@ -6,3 +6,4 @@ coverage/
 !.env.example
 .impeccable/questions/
 .impeccable/review/
+.superpowers/
