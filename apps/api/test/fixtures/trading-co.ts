@@ -48,5 +48,5 @@ export async function buildTradingCo(app: INestApplication) {
     interest: await post('receipt', '2026-08-15', [{ ledgerId: L.hdfc, dr: '2000.00' }, { ledgerId: L.interest, cr: '2000.00' }]),
     receipt: await post('receipt', '2026-09-20', [{ ledgerId: L.hdfc, dr: '150000.00' }, { ledgerId: L.mehta, cr: '150000.00' }]),
   };
-  return { companyId, orgId, token, base, ledgers, voucherIds };
+  return { companyId, orgId, token, base, ledgers, voucherIds, typeId: T, post };
 }

@@ -101,4 +101,67 @@ describe('financial statements', () => {
     const other = await setup();
     expect((await other.get(`/ledgers/${t.ledgers.hdfc}/statement?${Q}`)).status).toBe(404);
   });
+
+  const plLedger = async (t: Awaited<ReturnType<typeof setup>>) =>
+    ((await t.get('/ledgers/search?q=Profit')).body.data as any[]).find((l) => l.name === 'Profit & Loss A/c').id as string;
+  const bal = async (t: Awaited<ReturnType<typeof setup>>, asOf: string) => {
+    const b = await t.get(`/reports/balance-sheet?asOf=${asOf}`);
+    expect(b.status).toBe(200);
+    expect(b.body.data.totals.assets).toBe(b.body.data.totals.liabilities);
+    const tb = (await t.get(`/reports/trial-balance?asOf=${asOf}`)).body.data;
+    expect(tb.totals.dr).toBe(tb.totals.cr);
+    return { b: b.body.data, tb };
+  };
+  const patch = (t: Awaited<ReturnType<typeof setup>>, id: string, body: object) =>
+    http(app).patch(`${t.base}/ledgers/${id}`).set({ Authorization: `Bearer ${t.token}` }).send(body);
+
+  it('renamed P&L A/c still carries prior profit; system ledger cannot be regrouped', async () => {
+    const t = await setup();
+    const pl = await plLedger(t);
+    expect((await patch(t, pl, { name: 'Surplus' })).status).toBe(200);
+    const { tb } = await bal(t, '2027-05-01');
+    expect(tb.rows.flatMap((g: any) => g.ledgers).find((l: any) => l.ledgerId === pl).closing).toEqual({ dr: '', cr: '52000.00' });
+    const groups = (await t.get('/groups')).body.data as any[];
+    const r = await patch(t, pl, { groupId: groups.find((g) => g.name === 'Reserves & Surplus').id });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatchObject({ code: 'SYSTEM_LEDGER_GROUP', field: 'groupId' });
+  });
+
+  it('a loss shows on the assets side and the sheet balances', async () => {
+    const t = await setup();
+    await t.post('payment', '2026-10-01', [{ ledgerId: t.ledgers.rent, dr: '100000.00' }, { ledgerId: t.ledgers.hdfc, cr: '100000.00' }]);
+    const { b } = await bal(t, '2026-11-20');
+    expect(b.profitAndLoss.total).toBe('-48000.00');
+  });
+
+  it('opening difference lands on liabilities when Dr openings exceed Cr', async () => {
+    const t = await setup();
+    expect((await patch(t, t.ledgers.furniture, { openingDr: '800000.00' })).status).toBe(200);
+    const { b } = await bal(t, '2026-11-20');
+    expect(b.openingDifference).toEqual({ amount: '600000.00', side: 'liabilities' });
+  });
+
+  it('a voucher posted straight to P&L A/c keeps the sheet balanced', async () => {
+    const t = await setup();
+    const pl = await plLedger(t);
+    await t.post('journal', '2026-10-01', [{ ledgerId: pl, dr: '10000.00' }, { ledgerId: t.ledgers.capital, cr: '10000.00' }]);
+    await bal(t, '2026-11-20');
+    await bal(t, '2027-05-01');
+  });
+
+  it('group summary leaves the P&L A/c out of Capital Account, like the balance sheet', async () => {
+    const t = await setup();
+    const ca = ((await t.get('/groups')).body.data as any[]).find((g) => g.name === 'Capital Account').id;
+    const r = (await t.get(`/reports/group-summary/${ca}?asOf=2026-11-20`)).body.data;
+    expect(r.ledgers.map((l: any) => l.name)).toEqual(['Capital']);
+    expect(r.closing).toEqual({ dr: '', cr: '500000.00' });
+  });
+
+  it('data_entry cannot view reports', async () => {
+    const t = await setup();
+    const email = `de${Date.now()}@t.test`;
+    await http(app).post(`${t.base}/members`).set({ Authorization: `Bearer ${t.token}` }).send({ email, name: 'DE', role: 'data_entry', password: 'correct horse battery' });
+    const de = (await http(app).post('/api/v1/auth/login').send({ email, password: 'correct horse battery' })).body.data.token;
+    expect((await t.get('/reports/trial-balance?asOf=2026-11-20', de)).status).toBe(403);
+  });
 });

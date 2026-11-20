@@ -191,6 +191,9 @@ export class MastersController {
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!before) throw notFound();
+      if (before.isSystem && b?.groupId !== undefined && b.groupId !== before.groupId) {
+        throw new AppError('SYSTEM_LEDGER_GROUP', "Built-in ledgers can't be moved to another group.", 409, 'groupId');
+      }
       const group = await this.groupOf(tx, ctx, b?.groupId ?? before.groupId);
       const opening = f.opening ?? before.openingAmount;
       const billwise = f.billwise ?? before.billwise;

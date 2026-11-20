@@ -25,8 +25,13 @@ async function chart(tx: Tx, companyId: string) {
   for (const l of ledgers) own.set(l.group_id, [...(own.get(l.group_id) ?? []), l]);
   const nature = new Map(ledgers.map((l) => [l.id, groups.find((g) => g.id === l.group_id)!.nature]));
   const groupOf = new Map(groups.map((g) => [g.id, g]));
-  const pl = ledgers.find((l) => l.is_system && l.name === 'Profit & Loss A/c');
-  return { groups, ledgers, kids, own, nature, groupOf, plId: pl?.id, fyMonth: co.fy_start_month, roots: kids.get(null) ?? [] };
+  const sys = ledgers.filter((l) => l.is_system); // the P&L A/c is the only seeded system ledger; it may be renamed
+  if (sys.length !== 1) {
+    console.error(`Expected exactly one system ledger, found ${sys.length} (company ${companyId})`);
+    throw new AppError('INTERNAL', 'Something went wrong on our side. Please try again.', 500);
+  }
+  const pl = sys[0];
+  return { groups, ledgers, kids, own, nature, groupOf, plId: pl.id, fyMonth: co.fy_start_month, roots: kids.get(null) ?? [] };
 }
 type Chart = Awaited<ReturnType<typeof chart>>;
 
@@ -152,14 +157,16 @@ export async function dayBook(tx: Tx, companyId: string, from: string, to: strin
     select v.id, to_char(v.date, 'YYYY-MM-DD') as date, v.number, vt.name as type_name, v.status, v.narration
     from vouchers v join voucher_types vt on vt.id = v.voucher_type_id
     where v.company_id = ${companyId} and v.date between ${from}::date and ${to}::date
-    order by v.date, v.number`.execute(tx);
+    order by v.date, v.created_at, v.id`.execute(tx);
   const lines = vs.length ? (await sql<{ voucher_id: string; name: string; amount: string }>`
     select e.voucher_id, l.name, e.amount::text as amount
     from voucher_entries e join ledgers l on l.id = e.ledger_id
-    where e.voucher_id in (${sql.join(vs.map((v) => v.id))}) order by e.voucher_id, e.line_no`.execute(tx)).rows : [];
+    where e.voucher_id = any(${vs.map((v) => v.id)}::uuid[]) order by e.voucher_id, e.line_no`.execute(tx)).rows : [];
+  const byV = new Map<string, typeof lines>();
+  for (const l of lines) byV.set(l.voucher_id, [...(byV.get(l.voucher_id) ?? []), l]);
   return vs.map((v) => ({
     id: v.id, date: v.date, number: v.number, typeName: v.type_name, status: v.status, narration: v.narration,
-    entries: lines.filter((l) => l.voucher_id === v.id).map((l) => ({ ledgerName: l.name, ...splitDrCr(l.amount) })),
+    entries: (byV.get(v.id) ?? []).map((l) => ({ ledgerName: l.name, ...splitDrCr(l.amount) })),
   }));
 }
 
@@ -172,12 +179,12 @@ export async function ledgerStatement(tx: Tx, companyId: string, ledgerId: strin
     select e.voucher_id, to_char(v.date, 'YYYY-MM-DD') as date, v.number, vt.name as type_name, e.amount::text as amount
     from voucher_entries e join vouchers v on v.id = e.voucher_id join voucher_types vt on vt.id = v.voucher_type_id
     where e.ledger_id = ${ledgerId} and v.status = 'active' and v.date between ${from}::date and ${to}::date
-    order by v.date, v.number, e.line_no`.execute(tx);
+    order by v.date, v.created_at, v.id, e.line_no`.execute(tx);
   const others = new Map<string, Set<string>>();
   if (es.length) {
     const { rows } = await sql<{ voucher_id: string; name: string }>`
       select distinct e.voucher_id, l.name from voucher_entries e join ledgers l on l.id = e.ledger_id
-      where e.voucher_id in (${sql.join([...new Set(es.map((e) => e.voucher_id))])}) and e.ledger_id <> ${ledgerId}`.execute(tx);
+      where e.voucher_id = any(${[...new Set(es.map((e) => e.voucher_id))]}::uuid[]) and e.ledger_id <> ${ledgerId}`.execute(tx);
     for (const r of rows) others.set(r.voucher_id, (others.get(r.voucher_id) ?? new Set()).add(r.name));
   }
   let running = opening;
@@ -200,9 +207,11 @@ export async function groupSummary(tx: Tx, companyId: string, groupId: string, a
   if (!g) return null;
   const { bal } = await tbBalances(tx, companyId, asOf, c);
   const fmt = (d: Decimal) => splitDrCr(money(d));
+  // Same convention as the balance sheet: the P&L A/c is shown there as its own line, not inside Capital Account.
+  const skip = g.nature === 'liability' ? c.plId : undefined;
   return {
-    groupId, name: g.name, closing: fmt(rollup(c, g, bal)),
-    children: (c.kids.get(g.id) ?? []).map((k) => ({ groupId: k.id, name: k.name, closing: fmt(rollup(c, k, bal)) })),
-    ledgers: (c.own.get(g.id) ?? []).map((l) => ({ ledgerId: l.id, name: l.name, closing: fmt(bal.get(l.id) ?? ZERO()) })),
+    groupId, name: g.name, closing: fmt(rollup(c, g, bal, skip)),
+    children: (c.kids.get(g.id) ?? []).map((k) => ({ groupId: k.id, name: k.name, closing: fmt(rollup(c, k, bal, skip)) })),
+    ledgers: (c.own.get(g.id) ?? []).filter((l) => l.id !== skip).map((l) => ({ ledgerId: l.id, name: l.name, closing: fmt(bal.get(l.id) ?? ZERO()) })),
   };
 }
