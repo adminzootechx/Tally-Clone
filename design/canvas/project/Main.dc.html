@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bahi dashboard</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..100,300..700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F4F7F9}
+a{color:#2F5A8A;text-underline-offset:3px}a:hover{color:#264B74}
+::selection{background:#D6E3F1;color:#1C2733}
+.b-root{--wash:#F4F7F9;--paper:#FFFFFF;--rule:#DDE5EA;--rule-soft:#EAF0F3;--ink:#1C2733;--ink-2:#4C5967;--ink-3:#66727F;--shell:#22303F;--shell-ink:#C7D2DE;--action:#2F5A8A;--action-50:#E8EFF7;--green:#2F7D5B;--green-50:#E5F2EB;--green-ink:#23634A;--brick:#B0513B;--brick-50:#F8E9E4;--brick-ink:#93412F;--amber-50:#FBF1D9;--amber-ink:#85600F;
+font-family:"Anek Latin",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--wash);font-size:15px;line-height:1.45;min-height:100%}
+.b-root *{box-sizing:border-box}
+.b-root button{font:inherit;cursor:pointer}
+.b-root button:focus-visible,.b-root a:focus-visible,.b-root input:focus-visible{outline:2px solid var(--action);outline-offset:2px}
+.nav a{color:var(--shell-ink);text-decoration:none;padding:0 2px;height:56px;display:flex;align-items:center;border-bottom:2px solid transparent;white-space:nowrap;font-weight:500}
+.nav a:hover{color:#fff}
+.nav a.on{color:#fff;border-bottom-color:#8FCBAE}
+.sched{background:var(--paper);border:1px solid var(--rule);border-radius:12px;display:flex;flex-direction:column;min-width:0}
+.sched-h{display:flex;justify-content:space-between;align-items:baseline;padding:14px 18px 10px;border-bottom:1px solid var(--rule-soft)}
+.sched-h h2{margin:0;font-size:15px;font-weight:600}
+.sched-h span{font-size:12.5px;color:var(--ink-3)}
+.ln{display:flex;justify-content:space-between;gap:12px;padding:9px 18px;font-size:14px;border-bottom:1px solid var(--rule-soft)}
+.ln .k{color:var(--ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ln .v{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.tot{display:flex;justify-content:space-between;padding:12px 18px 14px;margin-top:auto;font-weight:700;font-size:18px}
+.tot .v{border-bottom:3px double var(--ink);padding-bottom:1px;line-height:1.2}
+.chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;border:1px solid #3A4A5D;color:#E3E9F0;background:transparent;font-size:13px;white-space:nowrap}
+.seg button{border:0;background:transparent;padding:6px 12px;border-radius:6px;font-size:13px;color:var(--ink-2);font-weight:500}
+.seg button.on{background:var(--paper);color:var(--ink);box-shadow:0 1px 2px rgba(28,39,51,.12)}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+.t-sales{background:var(--action-50);color:#264B74}.t-rcpt{background:var(--green-50);color:var(--green-ink)}.t-pur{background:#EEF1F4;color:var(--ink-2)}.t-jv{background:#F1EEF6;color:#5A4A78}
+table.vt{width:100%;border-collapse:collapse;font-size:14px;min-width:820px}
+.vt th{text-align:left;font-size:12.5px;font-weight:600;color:var(--ink-3);padding:10px 14px;border-bottom:1px solid var(--rule);background:#FAFCFD;white-space:nowrap}
+.vt td{padding:var(--rowpad) 14px;border-bottom:1px solid var(--rule-soft);white-space:nowrap}
+.vt tr:hover td{background:#F8FAFC}
+.vt .r{text-align:right}
+.vt tr.void td{color:var(--ink-3)}
+.vt tr.void .strike{text-decoration:line-through}
+.void-stamp{font-size:11px;font-weight:700;letter-spacing:.06em;color:var(--brick-ink);border:1.5px solid var(--brick);border-radius:4px;padding:0 5px;margin-left:8px}
+.note{display:flex;gap:12px;padding:12px 18px;border-bottom:1px solid var(--rule-soft);align-items:flex-start}
+.note p{margin:0;font-size:14px;font-weight:500}
+.note small{display:block;color:var(--ink-3);font-size:13px;margin-top:2px;font-weight:400}
+.ico{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center}
+.btn-p{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:8px;border:0;background:var(--action);color:#fff;font-weight:600;font-size:14px}
+.btn-p:hover{background:#264B74}
+.btn-s{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);font-weight:500;font-size:14px}
+.kbd{font-size:12px;color:var(--ink-3);border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:0 5px;background:var(--paper)}
+</style>
+</helmet>
+<div class="b-root" style="display: flex; flex-direction: column; --rowpad: {{rowpad}};">
+
+<header style="background: #22303F; color: #C7D2DE;">
+  <div style="max-width: 1440px; margin: 0 auto; padding: 0 28px; display: flex; align-items: center; gap: 28px; flex-wrap: wrap;">
+    <a href="#" style="display: flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; font-weight: 700; font-size: 20px; letter-spacing: -0.01em; height: 56px;">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#8FCBAE" stroke-width="1.6"></rect><path d="M7 13.5l4 4 8-9" fill="none" stroke="#8FCBAE" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      Bahi
+    </a>
+    <nav class="nav" aria-label="Primary" style="display: flex; gap: 22px; overflow-x: auto; flex: 1 1 420px; min-width: 0;">
+      <a class="on" href="#" aria-current="page">Home</a>
+      <a href="#">Vouchers</a>
+      <a href="#">Day Book</a>
+      <a href="#">Ledgers</a>
+      <a href="#">Reports</a>
+      <a href="#">GST</a>
+      <a href="#">Banking</a>
+      <a href="#">Settings</a>
+    </nav>
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 0;">
+      <button class="chip" type="button" aria-label="Switch company">Shah Polymers Pvt Ltd
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button>
+      <button class="chip" type="button" aria-label="Financial year">FY 2026–27</button>
+      <button class="chip" type="button" aria-label="Search, Control K" style="min-width: 210px; color: #AEBBC9;">
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"></circle><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg>
+        Search ledgers, vouchers…<span style="margin-left: auto; font-size: 12px; opacity: 0.8;">Ctrl K</span></button>
+      <span aria-label="Signed in as Archit Jain, Owner" style="width: 32px; height: 32px; border-radius: 50%; background: #3A4D63; color: #fff; display: grid; place-items: center; font-weight: 600; font-size: 13px;">AJ</span>
+    </div>
+  </div>
+</header>
+
+<main style="max-width: 1440px; width: 100%; margin: 0 auto; padding: 28px 28px 48px; display: flex; flex-direction: column; gap: 22px;">
+
+  <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap;">
+    <div>
+      <h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.015em;">Position as at 20 Nov 2026</h1>
+      <p style="margin: 6px 0 0; color: #4C5967; font-size: 14px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#2F7D5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+        Ticked figures are reconciled · books locked up to 31 Oct · last posting from Factory A app 4 min ago</p>
+    </div>
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+      <button class="btn-s" type="button">Reports</button>
+      <button class="btn-p" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"></path></svg>
+        New voucher</button>
+    </div>
+  </div>
+
+  <section aria-label="Financial position" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px;">
+    <article class="sched">
+      <div class="sched-h"><h2>Cash &amp; bank</h2><span>3 accounts</span></div>
+      <div class="ln"><span class="k">HDFC Current ··4471</span><span class="v">₹31,40,220<svg width="15" height="15" viewBox="0 0 24 24" role="img" aria-label="Reconciled"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#2F7D5B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path></svg></span></div>
+      <div class="ln"><span class="k">SBI Cash Credit ··0912</span><span class="v">₹15,72,090<svg width="15" height="15" viewBox="0 0 24 24" role="img" aria-label="Reconciled"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#2F7D5B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path></svg></span></div>
+      <div class="ln"><span class="k">Cash-in-hand</span><span class="v">₹1,50,000<span style="width: 15px;"></span></span></div>
+      <div class="tot"><span>Total</span><span class="v">₹48,62,310</span></div>
+    </article>
+
+    <article class="sched">
+      <div class="sched-h"><h2>Receivables</h2><span>by age</span></div>
+      <div style="padding: 12px 18px 4px;">
+        <div role="img" aria-label="Receivables ageing: 52% not due, 23% 1 to 30 days, 15% 31 to 90 days, 10% over 90 days" style="display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px;">
+          <span style="flex: 52; background: #9CC7B1;"></span><span style="flex: 23; background: #C9D6E3;"></span><span style="flex: 15; background: #E6B9A9;"></span><span style="flex: 10; background: #B0513B;"></span>
+        </div>
+      </div>
+      <div class="ln"><span class="k">Not due</span><span class="v">₹64,89,860</span></div>
+      <div class="ln"><span class="k">1–30 days</span><span class="v">₹28,20,400</span></div>
+      <div class="ln"><span class="k">31–90 days</span><span class="v">₹19,22,190</span></div>
+      <div class="ln"><span class="k" style="color: #93412F; font-weight: 600;">Over 90 days</span><span class="v" style="color: #93412F; font-weight: 600;">₹12,48,050</span></div>
+      <div class="tot"><span>Total</span><span class="v">₹1,24,80,500</span></div>
+    </article>
+
+    <article class="sched">
+      <div class="sched-h"><h2>Payables</h2><span>14 suppliers</span></div>
+      <div class="ln"><span class="k" style="color: #85600F; font-weight: 600;">Due this week</span><span class="v" style="color: #85600F; font-weight: 600;">₹8,20,000</span></div>
+      <div class="ln"><span class="k">Due later</span><span class="v">₹53,94,900</span></div>
+      <div class="ln"><span class="k">Advances paid</span><span class="v">₹0</span></div>
+      <div class="tot"><span>Total</span><span class="v">₹62,14,900</span></div>
+    </article>
+
+    <article class="sched">
+      <div class="sched-h"><h2>GST · Nov</h2><span>GSTR-3B due 20 Dec</span></div>
+      <div style="padding: 10px 14px 4px;">
+        <div class="seg" role="group" aria-label="GST registration" style="display: inline-flex; gap: 2px; background: #EEF2F5; padding: 3px; border-radius: 8px;">
+          <sc-for list="{{gstins}}" as="g" hint-placeholder-count="3">
+            <button type="button" class="{{g.cls}}" aria-pressed="{{g.pressed}}" onClick="{{g.pick}}">{{g.label}}</button>
+          </sc-for>
+        </div>
+      </div>
+      <div class="ln"><span class="k">Output tax</span><span class="v">{{gst.out}}</span></div>
+      <div class="ln"><span class="k">Input tax credit</span><span class="v">{{gst.itc}}<svg width="15" height="15" viewBox="0 0 24 24" role="img" aria-label="Matched with GSTR-2B"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#2F7D5B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path></svg></span></div>
+      <div class="tot"><span>Payable</span><span class="v">{{gst.pay}}</span></div>
+    </article>
+  </section>
+
+  <section style="display: flex; flex-wrap: wrap; gap: 16px;">
+    <article class="sched" style="flex: 999 1 560px;">
+      <div class="sched-h"><h2>Income and expenses, FY to date</h2><span>₹ lakh · Apr–Nov</span></div>
+      <div style="padding: 18px 18px 8px; display: flex; gap: 28px; flex-wrap: wrap; align-items: baseline;">
+        <div><div style="font-size: 13px; color: #4C5967;">Net profit</div><div style="font-size: 28px; font-weight: 600; letter-spacing: -0.02em;">₹99.0 L</div></div>
+        <div><div style="font-size: 13px; color: #4C5967;">Income</div><div style="font-size: 18px; font-weight: 600;">₹735.0 L</div></div>
+        <div><div style="font-size: 13px; color: #4C5967;">Expenses</div><div style="font-size: 18px; font-weight: 600;">₹636.0 L</div></div>
+        <div style="margin-left: auto; display: flex; gap: 14px; font-size: 13px; color: #4C5967;">
+          <span style="display: flex; align-items: center; gap: 6px;"><span style="width: 10px; height: 10px; border-radius: 2px; background: #2F5A8A;"></span>Income</span>
+          <span style="display: flex; align-items: center; gap: 6px;"><span style="width: 10px; height: 10px; border-radius: 2px; background: #B9C6D3;"></span>Expenses</span>
+        </div>
+      </div>
+      <div role="img" aria-label="Monthly income and expenses April to November" style="display: flex; align-items: flex-end; gap: 18px; height: 200px; padding: 0 18px; border-bottom: 1px solid #DDE5EA; margin: 0 18px;">
+        <sc-for list="{{months}}" as="m" hint-placeholder-count="8">
+          <div style="flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end;">
+            <div style="display: flex; gap: 3px; align-items: flex-end; height: 100%; width: 100%; justify-content: center;">
+              <div title="{{m.inc}}" style="width: 40%; max-width: 22px; background: #2F5A8A; border-radius: 3px 3px 0 0; height: {{m.ih}};"></div>
+              <div title="{{m.exp}}" style="width: 40%; max-width: 22px; background: #B9C6D3; border-radius: 3px 3px 0 0; height: {{m.eh}};"></div>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+      <div style="display: flex; gap: 18px; padding: 8px 36px 16px;">
+        <sc-for list="{{months}}" as="m" hint-placeholder-count="8"><span style="flex: 1; text-align: center; font-size: 12.5px; color: #66727F;">{{m.label}}</span></sc-for>
+      </div>
+    </article>
+
+    <article class="sched" style="flex: 1 1 360px;">
+      <div class="sched-h"><h2>Needs attention</h2><a href="#" style="font-size: 13px; font-weight: 500;">All 5</a></div>
+      <div class="note"><span class="ico" style="background: #F8E9E4;"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 16.5v.5" stroke="#93412F" stroke-width="2.4" stroke-linecap="round"></path><circle cx="12" cy="12" r="9" fill="none" stroke="#93412F" stroke-width="2"></circle></svg></span>
+        <div><p>4 invoices in GSTR-2B are missing from books</p><small>Gujarat GSTIN · October · ₹1,86,400 ITC at risk</small></div></div>
+      <div class="note"><span class="ico" style="background: #FBF1D9;"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z" fill="none" stroke="#85600F" stroke-width="2" stroke-linejoin="round"></path><path d="M12 10v4M12 17v.5" stroke="#85600F" stroke-width="2.2" stroke-linecap="round"></path></svg></span>
+        <div><p>Mehta Packaging is ₹2.4 L over credit limit</p><small>Sales FA/2611 posted by Factory A app</small></div></div>
+      <div class="note"><span class="ico" style="background: #E8EFF7;"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18M12 3l9 5H3z" fill="none" stroke="#2F5A8A" stroke-width="1.8" stroke-linejoin="round"></path></svg></span>
+        <div><p>11 bank entries to reconcile</p><small>HDFC Current ··4471 · statement to 19 Nov</small></div></div>
+      <div class="note" style="border-bottom: 0;"><span class="ico" style="background: #FBF1D9;"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#85600F" stroke-width="2"></circle><path d="M12 7v5l3 2" fill="none" stroke="#85600F" stroke-width="2" stroke-linecap="round"></path></svg></span>
+        <div><p>TDS 194C of ₹38,400 due 7 Dec</p><small>Challan 281 not yet recorded</small></div></div>
+    </article>
+  </section>
+
+  <section class="sched" aria-label="Recent vouchers">
+    <div class="sched-h" style="align-items: center; flex-wrap: wrap; gap: 10px;">
+      <h2>Recent vouchers</h2>
+      <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <div class="seg" role="group" aria-label="Row density" style="display: inline-flex; gap: 2px; background: #EEF2F5; padding: 3px; border-radius: 8px;">
+          <button type="button" class="{{dCom}}" aria-pressed="{{comfy}}" onClick="{{setComfy}}">Comfortable</button>
+          <button type="button" class="{{dCmp}}" aria-pressed="{{compact}}" onClick="{{setCompact}}">Compact</button>
+        </div>
+        <a href="#" style="font-size: 13px; font-weight: 500;">Open Day Book</a>
+      </div>
+    </div>
+    <div style="overflow-x: auto;">
+      <table class="vt">
+        <thead><tr><th scope="col">Date</th><th scope="col">Type</th><th scope="col">No.</th><th scope="col">Party / ledger</th><th scope="col">GSTIN</th><th scope="col">Entered by</th><th scope="col" class="r">Amount</th></tr></thead>
+        <tbody>
+          <sc-for list="{{vouchers}}" as="v" hint-placeholder-count="6">
+            <tr class="{{v.row}}">
+              <td>{{v.date}}</td>
+              <td><span class="tag {{v.tcls}}">{{v.type}}</span></td>
+              <td><span class="strike">{{v.no}}</span><sc-if value="{{v.void}}" hint-placeholder-val="{{false}}"><span class="void-stamp">VOID</span></sc-if></td>
+              <td class="strike">{{v.party}}</td>
+              <td style="color: #66727F;">{{v.gst}}</td>
+              <td style="color: #4C5967;">{{v.src}}</td>
+              <td class="r strike" style="font-weight: 500;">{{v.amt}}</td>
+            </tr>
+          </sc-for>
+        </tbody>
+      </table>
+    </div>
+    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px 18px; font-size: 13px; color: #4C5967; border-top: 1px solid #EAF0F3;">
+      Quick entry
+      <span class="kbd">F4</span> Contra <span class="kbd">F5</span> Payment <span class="kbd">F6</span> Receipt <span class="kbd">F7</span> Journal <span class="kbd">F8</span> Sales <span class="kbd">F9</span> Purchase
+      <span style="margin-left: auto; color: #66727F;">Sample data</span>
+    </div>
+  </section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1620}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { gstin: 'all', density: 'comfy' }; }
+  renderVals() {
+    const G = {
+      all: { label: 'Both', out: '₹14,20,400', itc: '₹7,72,180', pay: '₹6,48,220' },
+      gj:  { label: 'Gujarat 24', out: '₹9,80,300', itc: '₹5,12,600', pay: '₹4,67,700' },
+      mh:  { label: 'Maharashtra 27', out: '₹4,40,100', itc: '₹2,59,580', pay: '₹1,80,520' }
+    };
+    const sel = this.state.gstin;
+    const gstins = Object.keys(G).map((k) => ({
+      label: G[k].label, cls: k === sel ? 'on' : '', pressed: k === sel ? 'true' : 'false',
+      pick: () => this.setState({ gstin: k })
+    }));
+    const inc = [82, 91, 76, 98, 104, 95, 118, 71];
+    const exp = [70, 78, 69, 85, 88, 84, 99, 63];
+    const labels = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov*'];
+    const max = 125;
+    const months = labels.map((l, i) => ({
+      label: l, inc: 'Income ₹' + inc[i] + ' L', exp: 'Expenses ₹' + exp[i] + ' L',
+      ih: Math.round(inc[i] / max * 100) + '%', eh: Math.round(exp[i] / max * 100) + '%'
+    }));
+    const T = { Sales: 't-sales', Receipt: 't-rcpt', Purchase: 't-pur', Journal: 't-jv', Payment: 't-pur' };
+    const raw = [
+      ['20 Nov', 'Sales', 'FA/2611', 'Mehta Packaging LLP', '24 · GJ', 'Factory A app', '₹2,36,000.00', false],
+      ['20 Nov', 'Receipt', 'RC/0912', 'Kalyan Industries', '—', 'Priya S.', '₹1,50,000.00', false],
+      ['19 Nov', 'Purchase', 'PB/1440', 'Reliance Polymers Ltd', '27 · MH', 'Factory B app', '₹8,84,600.00', false],
+      ['19 Nov', 'Sales', 'FA/2608', 'Om Traders', '24 · GJ', 'Factory A app', '₹42,480.00', true],
+      ['18 Nov', 'Payment', 'PY/0577', 'Gujarat Gas Ltd', '—', 'Priya S.', '₹64,210.00', false],
+      ['18 Nov', 'Journal', 'JV/0331', 'Depreciation — Plant & Machinery', '—', 'Archit J.', '₹1,12,500.00', false]
+    ];
+    const vouchers = raw.map((r) => ({ date: r[0], type: r[1], tcls: T[r[1]], no: r[2], party: r[3], gst: r[4], src: r[5], amt: r[6], void: r[7], row: r[7] ? 'void' : '' }));
+    const comfy = this.state.density === 'comfy';
+    return {
+      gstins, gst: G[sel], months, vouchers,
+      rowpad: comfy ? '12px' : '6px',
+      comfy: comfy ? 'true' : 'false', compact: comfy ? 'false' : 'true',
+      dCom: comfy ? 'on' : '', dCmp: comfy ? '' : 'on',
+      setComfy: () => this.setState({ density: 'comfy' }),
+      setCompact: () => this.setState({ density: 'compact' })
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bahi design system</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..100,300..700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#2F5A8A}a:hover{color:#264B74}
+.ds{font-family:"Anek Latin",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#1C2733;background:#F4F7F9}
+.ds *{box-sizing:border-box}
+.ds h2{margin:0 0 6px;font-size:22px;font-weight:600;letter-spacing:-.01em}
+.ds .lead{margin:0 0 22px;color:#4C5967;font-size:15px;max-width:72ch}
+.blk{background:#fff;border:1px solid #DDE5EA;border-radius:12px;padding:28px}
+.sw{display:flex;flex-direction:column;border:1px solid #DDE5EA;border-radius:10px;overflow:hidden;background:#fff}
+.sw .c{height:72px}
+.sw .m{padding:10px 12px;font-size:13px;color:#4C5967;line-height:1.4}
+.sw .m b{display:block;color:#1C2733;font-size:14px;font-weight:600}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.grid6{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.bp{height:40px;padding:0 16px;border-radius:8px;border:0;background:#2F5A8A;color:#fff;font:600 14px "Anek Latin",sans-serif}
+.bs{height:40px;padding:0 14px;border-radius:8px;border:1px solid #DDE5EA;background:#fff;color:#1C2733;font:500 14px "Anek Latin",sans-serif}
+.bg{height:40px;padding:0 12px;border-radius:8px;border:0;background:transparent;color:#2F5A8A;font:500 14px "Anek Latin",sans-serif}
+.bd{height:40px;padding:0 14px;border-radius:8px;border:1px solid #E6B9A9;background:#fff;color:#93412F;font:600 14px "Anek Latin",sans-serif}
+.lbl{display:block;font-size:13px;font-weight:600;color:#1C2733;margin-bottom:6px}
+.inp{height:42px;width:100%;border:1px solid #C9D4DC;border-radius:8px;padding:0 12px;font:400 15px "Anek Latin",sans-serif;color:#1C2733;background:#fff}
+.hint{font-size:12.5px;color:#66727F;margin-top:5px}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px}
+.spec{font-size:12.5px;color:#66727F}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+.t th{text-align:left;font-size:12.5px;font-weight:600;color:#66727F;padding:10px 12px;border-bottom:1px solid #DDE5EA;background:#FAFCFD}
+.t td{padding:11px 12px;border-bottom:1px solid #EAF0F3}
+.t .r{text-align:right}
+</style>
+</helmet>
+<div class="ds" style="width: 1440px; min-height: 2260px; padding: 56px 64px; display: flex; flex-direction: column; gap: 28px;">
+
+  <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 24px;">
+    <div>
+      <h1 style="margin: 0; font-size: 36px; font-weight: 600; letter-spacing: -0.02em;">Bahi design system</h1>
+      <p class="lead" style="margin-top: 8px;">Auditor's Green Ink: white working paper on a cool wash, a soft ink-navy top bar, and four colours that each mean exactly one thing. Built for long entry sessions and five-second owner glances.</p>
+    </div>
+    <span class="spec">v0.1 · 20 Nov 2026 · all figures are sample data</span>
+  </div>
+
+  <section class="blk">
+    <h2>Principles</h2>
+    <div class="grid4" style="grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 14px;">
+      <div><b style="font-size: 15px;">The books are always right</b><p class="spec" style="font-size: 13.5px; color: #4C5967; margin: 4px 0 0;">Totals are double-ruled; nothing deleted silently disappears — it is struck and stamped VOID.</p></div>
+      <div><b style="font-size: 15px;">One colour, one meaning</b><p class="spec" style="font-size: 13.5px; color: #4C5967; margin: 4px 0 0;">Green verifies, brick owes, amber warns, ink-blue acts. Never decorative.</p></div>
+      <div><b style="font-size: 15px;">Never colour alone</b><p class="spec" style="font-size: 13.5px; color: #4C5967; margin: 4px 0 0;">Every status pairs its colour with an icon and a word, readable in greyscale.</p></div>
+      <div><b style="font-size: 15px;">Fast for experts</b><p class="spec" style="font-size: 13.5px; color: #4C5967; margin: 4px 0 0;">F4–F9, Enter to advance, Ctrl K anywhere. Keyboard reaches everything.</p></div>
+      <div><b style="font-size: 15px;">Clear for owners</b><p class="spec" style="font-size: 13.5px; color: #4C5967; margin: 4px 0 0;">Plain words first (“Money to collect”), the accounting term second.</p></div>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>Colour</h2>
+    <p class="lead">Soft, cool neutrals carry the page; meaning colours stay muted but every text pairing passes WCAG AA (ratio shown against its own ground).</p>
+    <p class="spec" style="margin: 0 0 10px; font-weight: 600; color: #4C5967;">Surfaces and ink</p>
+    <div class="grid6">
+      <div class="sw"><div class="c" style="background: #22303F;"></div><div class="m"><b>shell</b>#22303F · top bar<br>text #C7D2DE 8.8:1</div></div>
+      <div class="sw"><div class="c" style="background: #F4F7F9;"></div><div class="m"><b>wash</b>#F4F7F9 · page ground</div></div>
+      <div class="sw"><div class="c" style="background: #FFFFFF; border-bottom: 1px solid #EAF0F3;"></div><div class="m"><b>paper</b>#FFFFFF · panels, tables</div></div>
+      <div class="sw"><div class="c" style="background: #DDE5EA;"></div><div class="m"><b>rule</b>#DDE5EA · borders<br>rule-soft #EAF0F3 · row lines</div></div>
+      <div class="sw"><div class="c" style="background: #1C2733;"></div><div class="m"><b>ink</b>#1C2733 · 15.1:1<br>ink-2 #4C5967 · 7.2:1</div></div>
+      <div class="sw"><div class="c" style="background: #66727F;"></div><div class="m"><b>ink-3</b>#66727F · 4.9:1<br>captions, column heads</div></div>
+    </div>
+    <p class="spec" style="margin: 22px 0 10px; font-weight: 600; color: #4C5967;">Meaning — each has a strong tone, a 50 tint and an ink for text on the tint</p>
+    <div class="grid4">
+      <div class="sw"><div class="c" style="background: #2F5A8A; display: flex;"><span style="flex: 1;"></span><span style="width: 34%; background: #E8EFF7;"></span></div><div class="m"><b>action · ink-blue</b>#2F5A8A · buttons, links, selection<br>50 #E8EFF7 · ink #264B74 7.7:1</div></div>
+      <div class="sw"><div class="c" style="background: #2F7D5B; display: flex;"><span style="flex: 1;"></span><span style="width: 34%; background: #E5F2EB;"></span></div><div class="m"><b>verified · audit green</b>#2F7D5B · reconciled, received, balanced<br>50 #E5F2EB · ink #23634A 6.2:1</div></div>
+      <div class="sw"><div class="c" style="background: #B0513B; display: flex;"><span style="flex: 1;"></span><span style="width: 34%; background: #F8E9E4;"></span></div><div class="m"><b>owed · brick</b>#B0513B · overdue, errors, VOID<br>50 #F8E9E4 · ink #93412F 5.9:1</div></div>
+      <div class="sw"><div class="c" style="background: #C99A3A; display: flex;"><span style="flex: 1;"></span><span style="width: 34%; background: #FBF1D9;"></span></div><div class="m"><b>attention · amber</b>#C99A3A fill only · due soon, limits<br>50 #FBF1D9 · ink #85600F 5.1:1</div></div>
+    </div>
+    <p class="spec" style="margin-top: 14px;">Dr/Cr is never red/green: debit and credit sit in their own columns, labelled. Charts use ink-blue #2F5A8A against slate #B9C6D3 (lightness differs, not just hue).</p>
+  </section>
+
+  <section class="blk">
+    <h2>Type — Anek Latin</h2>
+    <p class="lead">One family, Indian foundry (Ek Type), tabular figures on, variable weight 300–700 and width 75–100. Sister families cover Devanagari, Gujarati, Tamil, Bengali and more for future multilingual UI.</p>
+    <div style="display: grid; grid-template-columns: 220px 1fr; row-gap: 14px; align-items: baseline;">
+      <span class="spec">Page title · 28/36 · 600</span><span style="font-size: 28px; font-weight: 600; letter-spacing: -0.015em;">Position as at 20 Nov 2026</span>
+      <span class="spec">Big figure · 28 · 600</span><span style="font-size: 28px; font-weight: 600; letter-spacing: -0.02em;">₹1,24,80,500</span>
+      <span class="spec">Section · 20 · 600</span><span style="font-size: 20px; font-weight: 600;">Sales voucher</span>
+      <span class="spec">Panel title · 15 · 600</span><span style="font-size: 15px; font-weight: 600;">Cash &amp; bank</span>
+      <span class="spec">Total · 18 · 700 · double rule</span><span><span style="font-size: 18px; font-weight: 700; border-bottom: 3px double #1C2733;">₹48,62,310</span></span>
+      <span class="spec">Body · 15/22 · 400</span><span style="font-size: 15px;">Mehta Packaging LLP · bill FA/2611 due in 30 days</span>
+      <span class="spec">Label · 13 · 600</span><span style="font-size: 13px; font-weight: 600;">Party ledger</span>
+      <span class="spec">Caption · 12.5–13 · 400</span><span style="font-size: 13px; color: #66727F;">Posted by Factory A app 4 min ago</span>
+      <span class="spec">Dense table · 14 · width 87</span><span style="font-size: 14px; font-stretch: 87%;">20 Nov · Sales · FA/2611 · Mehta Packaging LLP · ₹2,36,000.00</span>
+    </div>
+    <p class="spec" style="margin-top: 16px;">Money: Indian grouping (₹1,24,80,500.00), right-aligned, always two decimals in tables; dashboards may abbreviate to ₹99.0 L / ₹1.2 Cr with the full value on hover. Minimum 16px in mobile inputs.</p>
+  </section>
+
+  <section class="blk">
+    <h2>Space, shape, depth</h2>
+    <div class="row" style="align-items: flex-end; gap: 20px; margin-top: 10px;">
+      <div style="text-align: center;"><div style="width: 4px; height: 4px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">4</span></div>
+      <div style="text-align: center;"><div style="width: 8px; height: 8px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">8</span></div>
+      <div style="text-align: center;"><div style="width: 12px; height: 12px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">12</span></div>
+      <div style="text-align: center;"><div style="width: 16px; height: 16px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">16</span></div>
+      <div style="text-align: center;"><div style="width: 24px; height: 24px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">24</span></div>
+      <div style="text-align: center;"><div style="width: 32px; height: 32px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">32</span></div>
+      <div style="text-align: center;"><div style="width: 48px; height: 48px; background: #2F5A8A; margin: 0 auto;"></div><span class="spec">48</span></div>
+      <p class="spec" style="margin: 0 0 0 24px; max-width: 60ch; font-size: 13.5px; color: #4C5967;">4-px base. Panels pad 18; page gutter 28 (16 on phones); panel gap 16; section gap 22. Radius: 6 inputs-in-tables, 8 controls, 12 panels, full for tags. Depth is borders, not shadows — one soft shadow (0 8px 24px rgba(28,39,51,.12)) only on menus and dialogs that float.</p>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>Controls</h2>
+    <div class="row" style="margin-top: 12px;">
+      <button class="bp" type="button">Save voucher</button>
+      <button class="bp" type="button" style="background: #264B74;">Hover</button>
+      <button class="bp" type="button" style="outline: 2px solid #2F5A8A; outline-offset: 2px;">Focus</button>
+      <button class="bp" type="button" disabled="" style="background: #B9C6D3; color: #4C5967;">Disabled</button>
+      <button class="bs" type="button">Save &amp; new</button>
+      <button class="bg" type="button">Cancel</button>
+      <button class="bd" type="button">Cancel voucher</button>
+      <span class="spec">Heights 40 desktop · 44 touch. One primary per view.</span>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin-top: 26px;">
+      <div><label class="lbl" for="d1">Date</label><input class="inp" id="d1" value="20-11-2026"><div class="hint">DD-MM-YYYY · type “t” for today</div></div>
+      <div><label class="lbl" for="l1">Party ledger</label><input class="inp" id="l1" value="Mehta Pack" style="border-color: #2F5A8A; box-shadow: 0 0 0 3px #E8EFF7;">
+        <div style="border: 1px solid #DDE5EA; border-radius: 8px; margin-top: 4px; box-shadow: 0 8px 24px rgba(28,39,51,.12); background: #fff; font-size: 14px;">
+          <div style="padding: 8px 12px; background: #E8EFF7; display: flex; justify-content: space-between;"><span><b>Mehta Pack</b>aging LLP</span><span class="spec">Dr ₹14,62,400</span></div>
+          <div style="padding: 8px 12px; display: flex; justify-content: space-between; border-top: 1px solid #EAF0F3;"><span>+ Create “Mehta Pack”</span><span class="spec">Alt C</span></div>
+        </div></div>
+      <div><label class="lbl" for="a1">Amount</label>
+        <div style="display: flex; border: 1px solid #C9D4DC; border-radius: 8px; overflow: hidden; height: 42px;">
+          <span style="padding: 0 10px; display: grid; place-items: center; background: #F4F7F9; color: #4C5967; border-right: 1px solid #DDE5EA;">₹</span>
+          <input id="a1" value="2,36,000.00" inputmode="decimal" style="flex: 1; min-width: 0; border: 0; text-align: right; padding: 0 12px; font: 500 15px 'Anek Latin',sans-serif; font-variant-numeric: tabular-nums;">
+          <span style="padding: 0 10px; display: grid; place-items: center; font-size: 13px; font-weight: 600; color: #264B74; background: #E8EFF7;">Dr</span>
+        </div><div class="hint">Numeric keypad on phones · Dr/Cr toggles with Space</div></div>
+      <div><label class="lbl" for="g1">GSTIN</label><input class="inp" id="g1" value="27AAJCS1234K1Z" style="border-color: #B0513B;"><div class="hint" style="color: #93412F; display: flex; gap: 6px; align-items: center;"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#93412F" stroke-width="2"></circle><path d="M12 7.5v5.5M12 16v.5" stroke="#93412F" stroke-width="2.4" stroke-linecap="round"></path></svg>GSTIN has 15 characters; this has 14.</div></div>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>Status and voucher tags</h2>
+    <div class="row" style="margin-top: 12px; gap: 10px;">
+      <span class="tag" style="background: #E5F2EB; color: #23634A;"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#23634A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>Reconciled</span>
+      <span class="tag" style="background: #E5F2EB; color: #23634A;"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#23634A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>Balanced</span>
+      <span class="tag" style="background: #F8E9E4; color: #93412F;"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="#93412F" stroke-width="2.4"></circle><path d="M12 8v4.5" stroke="#93412F" stroke-width="2.4" stroke-linecap="round"></path></svg>Overdue 94 days</span>
+      <span class="tag" style="background: #FBF1D9; color: #85600F;"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z" fill="none" stroke="#85600F" stroke-width="2.4" stroke-linejoin="round"></path></svg>Over credit limit</span>
+      <span class="tag" style="background: #EEF1F4; color: #4C5967;"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="#4C5967" stroke-width="2.2"></rect><path d="M8 10V7a4 4 0 018 0v3" fill="none" stroke="#4C5967" stroke-width="2.2"></path></svg>Period locked</span>
+      <span style="font-size: 11px; font-weight: 700; letter-spacing: .06em; color: #93412F; border: 1.5px solid #B0513B; border-radius: 4px; padding: 1px 6px;">VOID</span>
+      <span class="spec" style="margin-left: 12px;">Voucher types:</span>
+      <span class="tag" style="background: #E8EFF7; color: #264B74;">Sales</span>
+      <span class="tag" style="background: #E5F2EB; color: #23634A;">Receipt</span>
+      <span class="tag" style="background: #EEF1F4; color: #4C5967;">Purchase</span>
+      <span class="tag" style="background: #EEF1F4; color: #4C5967;">Payment</span>
+      <span class="tag" style="background: #F1EEF6; color: #5A4A78;">Journal</span>
+      <span class="tag" style="background: #EEF1F4; color: #4C5967;">Contra</span>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>Voucher entry grid — the core component</h2>
+    <p class="lead">Accounting mode of a Payment (F5). Enter moves right, then down; the difference line stays live until Dr equals Cr, and Save stays disabled until it does.</p>
+    <table class="t">
+      <thead><tr><th style="width: 60px;">Dr/Cr</th><th>Particulars (ledger)</th><th>Bill reference</th><th>Cost centre</th><th class="r" style="width: 180px;">Debit</th><th class="r" style="width: 180px;">Credit</th></tr></thead>
+      <tbody>
+        <tr><td><b>Dr</b></td><td>Gujarat Gas Ltd<div class="spec">Sundry Creditors · Cr ₹64,210.00</div></td><td>Agst Ref · GG/1182</td><td>Plant — Vapi</td><td class="r">64,210.00</td><td class="r"></td></tr>
+        <tr style="background: #F8FAFC;"><td><b>Cr</b></td><td>HDFC Current ··4471<div class="spec">Bank Accounts · Dr ₹31,40,220.00</div></td><td>Cheque 004417</td><td>—</td><td class="r"></td><td class="r" style="box-shadow: inset 0 0 0 2px #2F5A8A; border-radius: 6px;">64,210.00</td></tr>
+        <tr><td colspan="4" style="font-weight: 600;">Total</td><td class="r"><span style="font-weight: 700; border-bottom: 3px double #1C2733;">64,210.00</span></td><td class="r"><span style="font-weight: 700; border-bottom: 3px double #1C2733;">64,210.00</span></td></tr>
+      </tbody>
+    </table>
+    <div class="row" style="justify-content: space-between; margin-top: 14px;">
+      <span class="tag" style="background: #E5F2EB; color: #23634A; font-size: 13px; padding: 5px 12px;"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#23634A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>Balanced · difference ₹0.00</span>
+      <div class="row"><span class="spec">Narration: Gas bill Oct 2026 paid by cheque</span><button class="bs" type="button">Save &amp; new <span class="spec">Ctrl Enter</span></button><button class="bp" type="button">Save voucher <span style="opacity: .8; font-weight: 500;">Ctrl S</span></button></div>
+    </div>
+  </section>
+
+  <section class="blk">
+    <h2>Layout rules</h2>
+    <div class="grid4" style="margin-top: 10px; font-size: 14px; color: #4C5967;">
+      <p style="margin: 0;"><b style="color: #1C2733;">Top navigation, always.</b> Ink-navy bar holds brand, primary sections, company / FY / search. On phones it compacts to brand + company + menu; New voucher becomes a bottom-right button.</p>
+      <p style="margin: 0;"><b style="color: #1C2733;">Schedules, not tiles.</b> Every summary is a small schedule: rows of named figures ending in a double-ruled total that opens the full report.</p>
+      <p style="margin: 0;"><b style="color: #1C2733;">Tables are the workhorse.</b> Sticky header, right-aligned money, comfortable/compact density, horizontal scroll in a box on small screens — never squashed columns.</p>
+      <p style="margin: 0;"><b style="color: #1C2733;">Drill everywhere.</b> Report → group → ledger → voucher, with a breadcrumb back. Esc goes up one level, like Tally.</p>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2260}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
