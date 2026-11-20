@@ -189,4 +189,65 @@ describe('vouchers', () => {
     expect(rs.map((r) => r.status)).toEqual([201, 201]);
     expect(rs.map((r) => r.body.data.number).sort()).toEqual(['PY/0001', 'PY/0002']);
   });
+
+  it('rejects negative sides, tolerates a zero blank side', async () => {
+    const t = await setup();
+    const mk = (dr: any, cr: any) => t.post({ voucherTypeId: t.T('payment'), date: '2026-11-05', lines: [
+      { ledgerId: t.L.gas, dr, cr: '' }, { ledgerId: t.L.hdfc, dr: '0.00', cr }] });
+    const neg = await mk('-500.00', '500.00');
+    expect(neg.body.error).toMatchObject({ code: 'INVALID_AMOUNT', message: 'Enter an amount like 1234.50.', field: 'lines[0].dr' });
+    expect((await mk('500.00', '500.00')).status).toBe(201);
+    const both = await t.post({ voucherTypeId: t.T('payment'), date: '2026-11-05', lines: [
+      { ledgerId: t.L.gas, dr: '5.00', cr: '5.00' }, { ledgerId: t.L.hdfc, cr: '5.00' }] });
+    expect(both.body.error.code).toBe('INVALID_AMOUNT');
+  });
+
+  it('agst_ref must settle: partial ok, over-settle and split over-settle rejected', async () => {
+    const t = await setup();
+    await t.post({ voucherTypeId: t.T('journal'), date: '2026-11-05', lines: [
+      { ledgerId: t.L.rent, dr: '100000.00' }, { ledgerId: t.L.vendor, cr: '100000.00', bills: [{ kind: 'new_ref', billName: 'B9', amount: '100000.00' }] }] });
+    const pay = (...amts: string[]) => {
+      const tot = amts.reduce((a, x) => a + Number(x), 0).toFixed(2);
+      return t.post({ voucherTypeId: t.T('payment'), date: '2026-11-06', lines: [
+        { ledgerId: t.L.vendor, dr: tot, bills: amts.map((amount) => ({ kind: 'agst_ref', billName: 'B9', amount })) }, { ledgerId: t.L.hdfc, cr: tot }] });
+    };
+    expect((await pay('40000.00')).status).toBe(201);
+    const over = await pay('150000.00');
+    expect(over.body.error).toMatchObject({ code: 'BILL_OVER_SETTLED', field: 'lines[0].bills[0].amount' });
+    const split = await pay('35000.00', '35000.00');
+    expect(split.body.error).toMatchObject({ code: 'BILL_OVER_SETTLED', field: 'lines[0].bills[1].amount',
+      message: 'Bill B9 has only ₹60,000.00 pending.' });
+    expect((await pay('30000.00', '30000.00')).status).toBe(201);
+  });
+
+  it('checks the OLD date lock on PUT and the lock on cancel', async () => {
+    const t = await setup();
+    const a = (await t.post(t.pay('2026-10-15'))).body.data;
+    const b = (await t.post(t.pay('2026-10-20'))).body.data;
+    await http(app).patch(t.base).set(bearer(t.token)).send({ lockedUntil: '2026-10-31' });
+    expect((await t.put(a.id, t.pay('2026-11-10'), 1)).body.error.code).toBe('PERIOD_LOCKED');
+    const c = await http(app).post(`${t.base}/vouchers/${b.id}/cancel`).set(bearer(t.token));
+    expect(c.body.error.code).toBe('PERIOD_LOCKED');
+  });
+
+  it('manual numbering: required and unique', async () => {
+    const t = await setup();
+    const vt = await withOrgTx(db, t.orgId, (tx) => tx.insertInto('voucher_types').values({
+      org_id: t.orgId, company_id: t.companyId, base_type: 'journal', name: 'Manual JV', prefix: 'MJ', numbering: 'manual',
+    } as any).returning('id').executeTakeFirstOrThrow());
+    const mk = (number?: string) => t.post({ voucherTypeId: vt.id, date: '2026-11-05', number, lines: [
+      { ledgerId: t.L.rent, dr: '5.00' }, { ledgerId: t.L.gas, cr: '5.00' }] });
+    expect((await mk()).body.error).toMatchObject({ code: 'NUMBER_REQUIRED', field: 'number' });
+    expect((await mk('X-1')).body.data.number).toBe('X-1');
+    expect((await mk('X-1')).body.error).toMatchObject({ code: 'NUMBER_TAKEN', field: 'number' });
+  });
+
+  it('viewer cannot PUT', async () => {
+    const t = await setup();
+    const email = `vw${Date.now()}${n++}@t.test`;
+    await http(app).post(`${t.base}/members`).set(bearer(t.token)).send({ email, name: 'V', role: 'viewer', password: PW });
+    const vw = (await http(app).post('/api/v1/auth/login').send({ email, password: PW })).body.data.token;
+    const v = (await t.post(t.pay())).body.data;
+    expect((await t.put(v.id, t.pay(), 1, vw)).status).toBe(403);
+  });
 });

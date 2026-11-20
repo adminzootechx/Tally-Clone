@@ -1,4 +1,4 @@
-import { fromDrCr, MoneyError, parseMoney, toMoneyString } from '@bahi/shared';
+import { MoneyError, parseMoney, toMoneyString } from '@bahi/shared';
 import { UUID } from '../auth/session.guard';
 import { AppError } from '../common/app-error';
 
@@ -64,12 +64,17 @@ export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] }
     if (typeof l.ledgerId !== 'string' || !UUID.test(l.ledgerId)) {
       throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, `${f}.ledgerId`);
     }
-    const dr = l.dr || undefined, cr = l.cr || undefined;
-    const signed = money(() => {
-      const d = fromDrCr(dr, cr);
-      if (d.isZero()) throw new MoneyError();
+    // Each side must be strictly positive; a zero/empty side next to a positive one counts as blank.
+    const side = (v: unknown, k: 'dr' | 'cr') => money(() => {
+      if (v === undefined || v === null || v === '') return undefined;
+      const d = parseMoney(v as string);
+      if (d.isZero()) return undefined;
+      if (d.lt(0)) throw new MoneyError();
       return toMoneyString(d);
-    }, `${f}.${dr ? 'dr' : 'cr'}`);
+    }, `${f}.${k}`);
+    const dr = side(l.dr, 'dr'), cr = side(l.cr, 'cr');
+    if (!dr === !cr) throw new AppError('INVALID_AMOUNT', new MoneyError().message, 400, `${f}.${dr ? 'dr' : 'cr'}`);
+    const signed = dr ?? '-' + cr;
     if (l.bills !== undefined && !Array.isArray(l.bills)) throw bad('bills must be a list.', `${f}.bills`);
     const bills = (l.bills ?? []).map((x: any, m: number): BillIn => {
       const bf = `${f}.bills[${m}]`;

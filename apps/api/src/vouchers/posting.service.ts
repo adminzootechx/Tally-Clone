@@ -203,7 +203,7 @@ export class PostingService {
   private async lockCompany(tx: Tx, ctx: RequestCtx): Promise<Company> {
     const c = await tx.selectFrom('companies')
       .select([ymd('books_from').as('booksFrom'), ymd('locked_until').as('lockedUntil'), 'fy_start_month as fyStartMonth'])
-      .where('id', '=', ctx.companyId!).forUpdate().executeTakeFirstOrThrow();
+      .where('id', '=', ctx.companyId!).forNoKeyUpdate().executeTakeFirstOrThrow();
     return c;
   }
 
@@ -234,13 +234,13 @@ export class PostingService {
     }
     checkTypeRule(type.base_type, lines.map((l) => byId.get(l.ledgerId)!.behaves_as));
 
-    const allocs: Alloc[][] = [];
-    for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, input.date, lines[i], i, byId.get(lines[i].ledgerId)!, excludeId));
+    const allocs: Alloc[][] = [], settled = new Map<string, ReturnType<typeof parseMoney>>();
+    for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, input.date, lines[i], i, byId.get(lines[i].ledgerId)!, settled, excludeId));
     return { type, fy: fyOf(input.date, co.fyStartMonth).label, allocs };
   }
 
   private async bills(tx: Tx, companyId: string, date: string, l: ParsedLine, i: number,
-    led: { billwise: boolean; default_credit_days: number | null }, excludeId?: string): Promise<Alloc[]> {
+    led: { billwise: boolean; default_credit_days: number | null }, settled: Map<string, ReturnType<typeof parseMoney>>, excludeId?: string): Promise<Alloc[]> {
     const f = `lines[${i}]`;
     const bills = l.bills ?? [];
     const signed = parseMoney(l.signed), neg = signed.isNegative(), abs = signed.abs();
@@ -271,8 +271,15 @@ export class PostingService {
           .where('ba.company_id', '=', companyId).where('ba.party_ledger_id', '=', l.ledgerId)
           .where('ba.bill_name', '=', b.billName).where('v.status', '=', 'active')
           .$if(!!excludeId, (q) => q.where('v.id', '<>', excludeId!)).executeTakeFirstOrThrow();
-        if (parseMoney(String(open)).isZero()) {
-          throw new AppError('BILL_NOT_FOUND', `No open bill ${b.billName} for this party.`, 400, bf);
+        const bal = parseMoney(String(open));
+        if (bal.isZero()) throw new AppError('BILL_NOT_FOUND', `No open bill ${b.billName} for this party.`, 400, bf);
+        // Must settle the bill: opposite sign, and cumulative (within this voucher) not above what is pending.
+        const k = `${l.ledgerId}|${b.billName}`;
+        const total = (settled.get(k) ?? parseMoney('0')).plus(parseMoney(b.amount));
+        settled.set(k, total);
+        if (bal.isNegative() === neg || total.gt(bal.abs())) {
+          throw new AppError('BILL_OVER_SETTLED', `Bill ${b.billName} has only ${inr(toMoneyString(bal.abs()))} pending.`,
+            400, `${f}.bills[${m}].amount`);
         }
       }
       const due = b.kind === 'new_ref'
