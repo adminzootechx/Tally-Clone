@@ -1,0 +1,17 @@
+{
+  "name": "@bahi/shared",
+  "version": "0.0.0",
+  "private": true,
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": { "test": "jest --runInBand" },
+  "dependencies": { "decimal.js": "10.6.0" },
+  "devDependencies": {
+    "@swc/core": "1.15.47",
+    "@swc/jest": "0.2.39",
+    "@types/jest": "30.0.0",
+    "@types/node": "26.6.6",
+    "jest": "30.5.2",
+    "typescript": "5.9.3"
+  }
+}
