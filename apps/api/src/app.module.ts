@@ -7,11 +7,12 @@ import { MembersController } from './companies/members.controller';
 import { EnvelopeFilter } from './common/envelope.filter';
 import { EnvelopeInterceptor } from './common/envelope.interceptor';
 import { DatabaseModule } from './db/database';
+import { MastersController } from './masters/masters.controller';
 import { HealthController } from './health.controller';
 
 @Module({
   imports: [DatabaseModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController],
   providers: [
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_FILTER, useClass: EnvelopeFilter },

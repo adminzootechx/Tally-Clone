@@ -1,0 +1,280 @@
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
+import { fromDrCr, MoneyError, splitDrCr, toMoneyString } from '@bahi/shared';
+import { Kysely, sql, Transaction } from 'kysely';
+import { recordEdit } from '../audit/edit-log';
+import { str } from '../auth/auth.controller';
+import { Ctx, Requires, RequestCtx } from '../auth/current';
+import { UUID } from '../auth/session.guard';
+import { AppError } from '../common/app-error';
+import { DB } from '../db/database';
+import { withOrgTx } from '../db/tx';
+import { isValidGstin } from './gstin';
+import { ledgerBalance } from './ledgers.service';
+
+const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+const opt = (b: any, k: string, max: number): string | null | undefined => {
+  if (b?.[k] === undefined) return undefined;
+  return b[k] === null || b[k] === '' ? null : str(b, k, max);
+};
+
+/** Maps a unique-violation to a friendly 409. */
+async function guard<T>(p: Promise<T>, map: Record<string, AppError>): Promise<T> {
+  try { return await p; } catch (e: any) {
+    if (e?.code === '23505' && map[e.constraint]) throw map[e.constraint];
+    throw e;
+  }
+}
+
+const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
+  'id', 'name', 'parent_id as parentId', 'nature', 'affects_gross_profit as affectsGrossProfit',
+  'behaves_as as behavesAs', 'is_system as isSystem',
+]);
+const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
+  'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
+  'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
+  'bank_account_no_last4 as bankAccountNoLast4', 'active', 'is_system as isSystem',
+]);
+
+const balanceOf = async (tx: Transaction<DB>, id: string) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, today())));
+const SYSTEM_GROUP = () => new AppError('SYSTEM_GROUP', 'Built-in groups can be renamed but not moved or deleted.', 409);
+
+@Controller('companies/:companyId')
+export class MastersController {
+  constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
+
+  // ---------- groups ----------
+  @Get('groups')
+  listGroups(@Ctx() ctx: RequestCtx) {
+    return withOrgTx(this.db, ctx.orgId, (tx) =>
+      GCOLS(tx).where('company_id', '=', ctx.companyId!).orderBy('name').execute());
+  }
+
+  @Post('groups') @Requires('company.manage')
+  createGroup(@Ctx() ctx: RequestCtx, @Body() b: any) {
+    const name = str(b, 'name');
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const parent = await this.parentOf(tx, ctx, b?.parentId);
+      const { id } = await guard(tx.insertInto('groups').values({
+        org_id: ctx.orgId, company_id: ctx.companyId!, name, parent_id: parent.id, nature: parent.nature,
+        affects_gross_profit: parent.affects_gross_profit, behaves_as: parent.behaves_as,
+      }).returning('id').executeTakeFirstOrThrow(), dupGroup(name));
+      const after = await GCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'group', entityId: id, action: 'create', after });
+      return after;
+    });
+  }
+
+  @Patch('groups/:id') @Requires('company.manage')
+  patchGroup(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
+    if (!UUID.test(id)) throw notFound();
+    const name = b?.name === undefined ? undefined : str(b, 'name');
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const before = await GCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+      if (!before) throw notFound();
+      const moving = b?.parentId !== undefined && b.parentId !== before.parentId;
+      if (moving && before.isSystem) throw SYSTEM_GROUP();
+      if (name !== undefined) {
+        await guard(tx.updateTable('groups').set({ name }).where('id', '=', id).execute(), dupGroup(name));
+      }
+      if (moving) {
+        const parent = await this.parentOf(tx, ctx, b.parentId);
+        if (parent.nature !== before.nature) {
+          throw new AppError('BAD_REQUEST', "A group can't be moved under a different nature.", 400, 'parentId');
+        }
+        const { rows } = await sql<{ id: string }>`
+          with recursive d as (select id from groups where id = ${id} union all
+            select g.id from groups g join d on g.parent_id = d.id) select id from d`.execute(tx);
+        const subtree = rows.map((r) => r.id);
+        if (subtree.includes(parent.id)) throw new AppError('BAD_REQUEST', "A group can't move under itself.", 400, 'parentId');
+        await tx.updateTable('groups').set({ parent_id: parent.id }).where('id', '=', id).execute();
+        await tx.updateTable('groups').set({ affects_gross_profit: parent.affects_gross_profit, behaves_as: parent.behaves_as })
+          .where('id', 'in', subtree).execute();
+      }
+      const after = await GCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'group', entityId: id, action: 'alter', before, after });
+      return after;
+    });
+  }
+
+  @Delete('groups/:id') @Requires('company.manage')
+  deleteGroup(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
+    if (!UUID.test(id)) throw notFound();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const before = await GCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+      if (!before) throw notFound();
+      if (before.isSystem) throw SYSTEM_GROUP();
+      const kids = await tx.selectFrom('groups').select('id').where('parent_id', '=', id).limit(1).executeTakeFirst();
+      const led = await tx.selectFrom('ledgers').select('id').where('group_id', '=', id).limit(1).executeTakeFirst();
+      if (kids || led) throw new AppError('GROUP_IN_USE', 'This group has sub-groups or ledgers. Move or delete them first.', 409);
+      await tx.deleteFrom('groups').where('id', '=', id).execute();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'group', entityId: id, action: 'delete', before });
+      return { id };
+    });
+  }
+
+  private async parentOf(tx: Transaction<DB>, ctx: RequestCtx, parentId: unknown) {
+    const bad = () => new AppError('BAD_REQUEST', 'Choose a parent group.', 400, 'parentId');
+    if (typeof parentId !== 'string' || !UUID.test(parentId)) throw bad();
+    const p = await tx.selectFrom('groups').select(['id', 'nature', 'affects_gross_profit', 'behaves_as'])
+      .where('id', '=', parentId).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (!p) throw bad();
+    return p;
+  }
+
+  // ---------- ledgers ----------
+  // Declared before ledgers/:id so "search" is not read as an id.
+  @Get('ledgers/search')
+  search(@Ctx() ctx: RequestCtx, @Query('q') q = '', @Query('limit') limit?: string, @Query('context') context = 'any') {
+    const n = Math.min(Math.max(parseInt(limit ?? '8', 10) || 8, 1), 50);
+    const like = q.replace(/[\\%_]/g, '\\$&');
+    const ctxFilter: ('bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor')[] | null = context === 'bank_cash' ? ['bank', 'cash']
+      : context === 'party' ? ['sundry_debtor', 'sundry_creditor', 'cash', 'bank'] : null;
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      let qb = tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
+        .select(['l.id', 'l.name', 'g.name as groupName'])
+        .where('l.company_id', '=', ctx.companyId!).where('l.active', '=', true)
+        .where(sql<boolean>`(l.name ilike ${'%' + like + '%'} or l.alias ilike ${'%' + like + '%'} or l.code ilike ${'%' + like + '%'})`);
+      if (ctxFilter) qb = qb.where('g.behaves_as', 'in', ctxFilter);
+      const rows = await qb.orderBy(sql`coalesce(lower(l.code) = lower(${q}), false)`, 'desc')
+        .orderBy(sql`(l.name ilike ${like + "%"} or coalesce(l.alias ilike ${like + "%"}, false))`, 'desc')
+        .orderBy(sql`greatest(similarity(l.name, ${q}), similarity(coalesce(l.alias, ''), ${q}))`, 'desc')
+        .orderBy('l.name').limit(n).execute();
+      return Promise.all(rows.map(async (r) => ({ ...r, balance: await balanceOf(tx, r.id) })));
+    });
+  }
+
+  @Get('ledgers/:id')
+  getLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
+    if (!UUID.test(id)) throw notFound();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const l = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+      if (!l) throw notFound();
+      return { ...l, balance: await balanceOf(tx, id) };
+    });
+  }
+
+  @Post('ledgers') @Requires('company.manage')
+  createLedger(@Ctx() ctx: RequestCtx, @Body() b: any) {
+    const name = str(b, 'name');
+    const f = fields(b);
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const group = await this.groupOf(tx, ctx, b?.groupId);
+      const opening = f.opening ?? '0.00';
+      const billwise = f.billwise ?? false;
+      check(group, opening, billwise);
+      const { id } = await guard(tx.insertInto('ledgers').values({
+        org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
+        opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null,
+        gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null,
+      }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
+      const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'create', after });
+      return after;
+    });
+  }
+
+  @Patch('ledgers/:id') @Requires('company.manage')
+  patchLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
+    if (!UUID.test(id)) throw notFound();
+    const name = b?.name === undefined ? undefined : str(b, 'name');
+    const f = fields(b);
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+      if (!before) throw notFound();
+      const group = await this.groupOf(tx, ctx, b?.groupId ?? before.groupId);
+      const opening = f.opening ?? before.openingAmount;
+      const billwise = f.billwise ?? before.billwise;
+      check(group, opening, billwise);
+      const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise };
+      if (name !== undefined) set.name = name;
+      if (f.alias !== undefined) set.alias = f.alias;
+      if (f.code !== undefined) set.code = f.code;
+      if (f.defaultCreditDays !== undefined) set.default_credit_days = f.defaultCreditDays;
+      if (f.gstin !== undefined) set.gstin = f.gstin;
+      if (f.partyStateCode !== undefined) set.party_state_code = f.partyStateCode;
+      if (f.bankAccountNoLast4 !== undefined) set.bank_account_no_last4 = f.bankAccountNoLast4;
+      await guard(tx.updateTable('ledgers').set(set).where('id', '=', id).execute(), dupLedger(name ?? before.name, f.code));
+      const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'alter', before, after });
+      return after;
+    });
+  }
+
+  @Delete('ledgers/:id') @Requires('company.manage')
+  deleteLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
+    if (!UUID.test(id)) throw notFound();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+      if (!before) throw notFound();
+      if (before.isSystem) throw new AppError('SYSTEM_LEDGER', "Built-in ledgers can't be deleted.", 409);
+      // Task 8: throw 409 LEDGER_IN_USE ("This ledger has vouchers. Mark it inactive instead.") when voucher_entries exist.
+      await tx.updateTable('ledgers').set({ active: false }).where('id', '=', id).execute();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'delete', before, after: { ...before, active: false } });
+      return { id };
+    });
+  }
+
+  private async groupOf(tx: Transaction<DB>, ctx: RequestCtx, groupId: unknown) {
+    const bad = () => new AppError('BAD_REQUEST', 'Choose a group.', 400, 'groupId');
+    if (typeof groupId !== 'string' || !UUID.test(groupId)) throw bad();
+    const g = await tx.selectFrom('groups').select(['id', 'nature', 'behaves_as'])
+      .where('id', '=', groupId).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (!g) throw bad();
+    return g;
+  }
+}
+
+const dupGroup = (name: string) => ({
+  groups_company_name: new AppError('DUPLICATE_NAME', `A group called ${name} already exists.`, 409, 'name'),
+});
+const dupLedger = (name: string, code?: string | null) => ({
+  ledgers_company_name: new AppError('DUPLICATE_NAME', `A ledger called ${name} already exists.`, 409, 'name'),
+  ledgers_company_id_code_key: new AppError('DUPLICATE_CODE', `Code ${code} is already used.`, 409, 'code'),
+});
+
+function check(group: { nature: string; behaves_as: string | null }, opening: string, billwise: boolean) {
+  if (+opening !== 0 && (group.nature === 'income' || group.nature === 'expense')) {
+    throw new AppError('OPENING_NOT_ALLOWED', "Income and expense ledgers can't have an opening balance.", 400, 'openingDr');
+  }
+  if (billwise && group.behaves_as !== 'sundry_debtor' && group.behaves_as !== 'sundry_creditor') {
+    throw new AppError('BILLWISE_NOT_ALLOWED', 'Bill-wise tracking is only for sundry debtors and creditors.', 400, 'billwise');
+  }
+}
+
+/** Validates and normalises the optional ledger fields; `undefined` means "not supplied". */
+function fields(b: any) {
+  const bad = (code: string, msg: string, field: string) => new AppError(code, msg, 400, field);
+  let opening: string | undefined;
+  if (b?.openingDr != null || b?.openingCr != null) {
+    const raw = b.openingDr ?? b.openingCr;
+    try {
+      if (b.openingDr != null && b.openingCr != null) throw new MoneyError('openingDr');
+      if (typeof raw === 'string' && raw.startsWith('-')) throw new MoneyError('openingDr');
+      opening = toMoneyString(fromDrCr(b.openingDr ?? undefined, b.openingCr ?? undefined));
+    } catch (e) {
+      if (e instanceof MoneyError) throw bad(e.code, e.message, e.field ?? (b.openingDr != null ? 'openingDr' : 'openingCr'));
+      throw e;
+    }
+  }
+  if (b?.billwise !== undefined && typeof b.billwise !== 'boolean') throw bad('BAD_REQUEST', 'billwise must be true or false.', 'billwise');
+  const code = opt(b, 'code', 30);
+  const gstin = opt(b, 'gstin', 15);
+  if (gstin && !isValidGstin(gstin)) {
+    throw bad('INVALID_GSTIN', `GSTIN has 15 characters; this has ${gstin.length}. (The checksum is also validated.)`, 'gstin');
+  }
+  const partyStateCode = opt(b, 'partyStateCode', 2);
+  if (partyStateCode && !(/^\d{2}$/.test(partyStateCode) && +partyStateCode >= 1 && +partyStateCode <= 38)) {
+    throw bad('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 'partyStateCode');
+  }
+  const last4 = opt(b, 'bankAccountNoLast4', 4);
+  if (last4 && !/^\d{4}$/.test(last4)) throw bad('BAD_REQUEST', 'Enter the last 4 digits.', 'bankAccountNoLast4');
+  const days = b?.defaultCreditDays;
+  if (days != null && !(Number.isInteger(days) && days >= 0 && days <= 3650)) {
+    throw bad('BAD_REQUEST', 'defaultCreditDays must be a whole number of days.', 'defaultCreditDays');
+  }
+  return {
+    opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
+    alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
+  };
+}

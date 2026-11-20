@@ -10,6 +10,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@bahi/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@nestjs/common':
         specifier: 12.3.3
         version: 12.3.3(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@8.1.1)

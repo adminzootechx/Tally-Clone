@@ -1,6 +1,6 @@
 export default {
   rootDir: '.',
-  testRegex: /\.e2e-spec\.ts$/.source,
+  testRegex: /\.(e2e-)?spec\.ts$/.source,
   moduleFileExtensions: ['ts', 'js', 'json'],
   testEnvironment: 'node',
   // Nest 12 ships ESM only; transpile it to CJS for jest.
