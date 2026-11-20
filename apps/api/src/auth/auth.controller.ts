@@ -9,13 +9,20 @@ import { Ctx, Public, RequestCtx } from './current';
 import { PERMISSIONS } from './permissions';
 import { hashToken } from './session.guard';
 
-export const str = (b: any, k: string): string => {
+export const str = (b: any, k: string, max = 200): string => {
   const v = b?.[k];
   if (typeof v !== 'string' || !v.trim()) throw new AppError('BAD_REQUEST', `${k} is required.`, 400, k);
+  if (v.trim().length > max) throw new AppError('BAD_REQUEST', `${k} is too long.`, 400, k);
   return v.trim();
+};
+export const emailOf = (b: any): string => {
+  const e = str(b, 'email', 254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new AppError('INVALID_EMAIL', 'Enter a valid email address.', 400, 'email');
+  return e;
 };
 export const checkPassword = (b: any): string => {
   const p = b?.password;
+  if (typeof p === 'string' && p.length > 1024) throw new AppError('BAD_REQUEST', 'Use at most 1024 characters.', 400, 'password');
   if (typeof p !== 'string' || p.length < 10) throw new AppError('WEAK_PASSWORD', 'Use at least 10 characters.', 400, 'password');
   return p;
 };
@@ -43,7 +50,7 @@ export class AuthController {
 
   @Public() @Post('auth/signup')
   async signup(@Body() b: any) {
-    const orgName = str(b, 'orgName'), name = str(b, 'name'), email = str(b, 'email').toLowerCase();
+    const orgName = str(b, 'orgName'), name = str(b, 'name'), email = emailOf(b);
     const password = checkPassword(b);
     const hash = await argon2.hash(password, { type: argon2.argon2id });
     try {
@@ -65,7 +72,7 @@ export class AuthController {
   @Public() @Post('auth/login')
   async login(@Body() b: any) {
     const email = typeof b?.email === 'string' ? b.email.trim() : '';
-    const password = typeof b?.password === 'string' ? b.password : '';
+    const password = typeof b?.password === 'string' ? b.password.slice(0, 1024) : '';
     const { rows } = await sql<{ id: string; org_id: string; password_hash: string; status: string }>`
       select * from auth_find_user(${email})`.execute(this.db);
     const u = rows[0];

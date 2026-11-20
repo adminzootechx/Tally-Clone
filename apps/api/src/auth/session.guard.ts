@@ -7,7 +7,7 @@ import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { PERMISSIONS, Role } from './permissions';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const hashToken = (t: string) => createHash('sha256').update(t).digest();
 
 @Injectable()

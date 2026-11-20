@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Kysely, PostgresDialect } from 'kysely';
 import { Pool } from 'pg';
 import type { DB as Schema } from '../src/db/schema';
+import { hashToken } from '../src/auth/session.guard';
 import { createApp, http } from './helpers';
 
 const admin = new Kysely<Schema>({
@@ -81,7 +82,7 @@ describe('auth', () => {
     expect((await http(app).get('/api/v1/me').set(bearer('nope'))).status).toBe(401);
 
     const { token } = await signup();
-    await admin.updateTable('sessions').set({ expires_at: new Date(Date.now() - 1000) }).execute();
+    await admin.updateTable('sessions').set({ expires_at: new Date(Date.now() - 1000) }).where('token_hash', '=', hashToken(token)).execute();
     const exp = await http(app).get('/api/v1/me').set(bearer(token));
     expect(exp.status).toBe(401);
     expect(exp.body.error.code).toBe('UNAUTHENTICATED');
@@ -89,6 +90,26 @@ describe('auth', () => {
     const t2 = (await signup()).token;
     expect((await http(app).post('/api/v1/auth/logout').set(bearer(t2))).status).toBe(204);
     expect((await http(app).get('/api/v1/me').set(bearer(t2))).status).toBe(401);
+  });
+
+  it('inactive user: existing token -> 401, login -> INVALID_LOGIN', async () => {
+    const { email, token } = await signup();
+    expect((await http(app).get('/api/v1/me').set(bearer(token))).status).toBe(200);
+    await admin.updateTable('users').set({ status: 'disabled' }).where('email', '=', email).execute();
+    expect((await http(app).get('/api/v1/me').set(bearer(token))).status).toBe(401);
+    const r = await http(app).post('/api/v1/auth/login').send({ email, password: PW });
+    expect(r.body.error.code).toBe('INVALID_LOGIN');
+  });
+
+  it('validates email and lengths at the boundary', async () => {
+    const post = (o: object) => http(app).post('/api/v1/auth/signup').send({ orgName: 'O', name: 'n', email: uniq(), password: PW, ...o });
+    const bad = await post({ email: 'nope' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatchObject({ code: 'INVALID_EMAIL', message: 'Enter a valid email address.', field: 'email' });
+    expect((await post({ name: 'x'.repeat(201) })).body.error.field).toBe('name');
+    expect((await post({ orgName: 'x'.repeat(201) })).body.error.field).toBe('orgName');
+    expect((await post({ email: 'x'.repeat(250) + '@a.co' })).body.error.field).toBe('email');
+    expect((await post({ password: 'x'.repeat(1025) })).body.error.field).toBe('password');
   });
 
   it('health stays public', async () => {
@@ -146,6 +167,36 @@ describe('auth', () => {
       const r = await http(app).post(base).set(bearer(c.token)).send(body({ email: other.email }));
       expect(r.status).toBe(409);
       expect(r.body.error.code).toBe('EMAIL_TAKEN');
+    });
+
+    it('admin cannot grant or take ownership; owner can promote', async () => {
+      const c = await withCompany();
+      const base = `/api/v1/companies/${c.companyId}/members`;
+      const mk = async (role: string) => {
+        const b = body({ role });
+        const uid = (await http(app).post(base).set(bearer(c.token)).send(b)).body.data.userId;
+        const token = (await http(app).post('/api/v1/auth/login').send({ email: b.email, password: PW })).body.data.token;
+        return { uid, token };
+      };
+      const adm = await mk('admin');
+      const forbid = (r: any) => { expect(r.status).toBe(403); expect(r.body.error.code).toBe('FORBIDDEN'); };
+      forbid(await http(app).patch(`${base}/${adm.uid}`).set(bearer(adm.token)).send({ role: 'owner' }));
+      forbid(await http(app).post(base).set(bearer(adm.token)).send(body({ role: 'owner' })));
+      forbid(await http(app).delete(`${base}/${c.me.id}`).set(bearer(adm.token)));
+      forbid(await http(app).patch(`${base}/${c.me.id}`).set(bearer(adm.token)).send({ role: 'viewer' }));
+      expect((await http(app).post(base).set(bearer(adm.token)).send(body({ role: 'viewer' }))).status).toBe(201);
+      const up = await http(app).patch(`${base}/${adm.uid}`).set(bearer(c.token)).send({ role: 'owner' });
+      expect(up.status).toBe(200);
+      // two owners now: the promoted owner may demote the original
+      expect((await http(app).patch(`${base}/${c.me.id}`).set(bearer(adm.token)).send({ role: 'admin' })).status).toBe(200);
+    });
+
+    it('non-uuid userId -> 404; patching last owner to owner is a no-op 200', async () => {
+      const c = await withCompany();
+      const base = `/api/v1/companies/${c.companyId}/members`;
+      expect((await http(app).delete(`${base}/zzz`).set(bearer(c.token))).status).toBe(404);
+      expect((await http(app).patch(`${base}/zzz`).set(bearer(c.token)).send({ role: 'admin' })).status).toBe(404);
+      expect((await http(app).patch(`${base}/${c.me.id}`).set(bearer(c.token)).send({ role: 'owner' })).status).toBe(200);
     });
 
     it('removing or demoting the last owner -> 409 LAST_OWNER', async () => {

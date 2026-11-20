@@ -1,8 +1,9 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common';
 import * as argon2 from 'argon2';
 import { Kysely, Transaction } from 'kysely';
-import { checkPassword, emailTaken, isUnique, str } from '../auth/auth.controller';
+import { checkPassword, emailOf, emailTaken, isUnique, str } from '../auth/auth.controller';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
+import { UUID } from '../auth/session.guard';
 import { Role, ROLES } from '../auth/permissions';
 import { AppError } from '../common/app-error';
 import { DB } from '../db/database';
@@ -13,12 +14,23 @@ const role = (b: any): Role => {
   return b.role;
 };
 
-/** Locks the company's owner rows; throws LAST_OWNER if `userId` is the only one. */
-async function guardLastOwner(tx: Transaction<DB>, ctx: RequestCtx, userId: string) {
-  const owners = await tx.selectFrom('memberships').select('user_id')
-    .where('company_id', '=', ctx.companyId!).where('role', '=', 'owner').forUpdate().execute();
-  if (owners.length === 1 && owners[0].user_id === userId) {
-    throw new AppError('LAST_OWNER', 'A company needs at least one owner.', 409);
+const forbidden = () => new AppError('FORBIDDEN', "You don't have access to do this.", 403);
+const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
+
+/**
+ * Locks the target's membership and the company's owner rows. Only owners may touch owners or grant
+ * the owner role; the last owner can't be demoted or removed. `next` is the new role (undefined = removal).
+ */
+async function guardTarget(tx: Transaction<DB>, ctx: RequestCtx, userId: string, next?: Role) {
+  if (!UUID.test(userId)) throw notFound();
+  const t = await tx.selectFrom('memberships').select('role')
+    .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+  if (!t) throw notFound();
+  if (ctx.role !== 'owner' && (t.role === 'owner' || next === 'owner')) throw forbidden();
+  if (t.role === 'owner' && next !== 'owner') {
+    const owners = await tx.selectFrom('memberships').select('user_id')
+      .where('company_id', '=', ctx.companyId!).where('role', '=', 'owner').forUpdate().execute();
+    if (owners.length === 1) throw new AppError('LAST_OWNER', 'A company needs at least one owner.', 409);
   }
 }
 
@@ -28,7 +40,8 @@ export class MembersController {
 
   @Post() @Requires('users.manage')
   async create(@Ctx() ctx: RequestCtx, @Body() b: any) {
-    const email = str(b, 'email').toLowerCase(), name = str(b, 'name'), r = role(b);
+    const email = emailOf(b), name = str(b, 'name'), r = role(b);
+    if (r === 'owner' && ctx.role !== 'owner') throw forbidden();
     const hash = await argon2.hash(checkPassword(b), { type: argon2.argon2id });
     try {
       return await withOrgTx(this.db, ctx.orgId, async (tx) => {
@@ -63,7 +76,7 @@ export class MembersController {
   async patch(@Ctx() ctx: RequestCtx, @Param('userId') userId: string, @Body() b: any) {
     const r = role(b);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      await guardLastOwner(tx, ctx, userId);
+      await guardTarget(tx, ctx, userId, r);
       const res = await tx.updateTable('memberships').set({ role: r })
         .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).executeTakeFirst();
       if (!res.numUpdatedRows) throw new AppError('NOT_FOUND', 'Not found.', 404);
@@ -74,7 +87,7 @@ export class MembersController {
   @Delete(':userId') @HttpCode(204) @Requires('users.manage')
   async remove(@Ctx() ctx: RequestCtx, @Param('userId') userId: string) {
     await withOrgTx(this.db, ctx.orgId, async (tx) => {
-      await guardLastOwner(tx, ctx, userId);
+      await guardTarget(tx, ctx, userId);
       const res = await tx.deleteFrom('memberships')
         .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).executeTakeFirst();
       if (!res.numDeletedRows) throw new AppError('NOT_FOUND', 'Not found.', 404);
