@@ -24,10 +24,8 @@ describe('voucher schema', () => {
     const orgId = (await http(app).get('/api/v1/me').set(bearer(token))).body.data.orgId as string;
     return { token, companyId, orgId };
   };
-  const ctx = setup;
-
   const fixture = async () => {
-    const s = await ctx();
+    const s = await setup();
     const base = `/api/v1/companies/${s.companyId}`;
     const mk = async (name: string, group: string) => {
       const groups = (await http(app).get(`${base}/groups`).set(bearer(s.token))).body.data as any[];
@@ -57,6 +55,42 @@ describe('voucher schema', () => {
     const f = await fixture();
     await expect(withOrgTx(db, f.orgId!, (tx) => insertVoucher(tx, f, [[f.a, '100.00'], [f.b, '-90.00']])))
       .rejects.toThrow(/^UNBALANCED:10\.00/);
+  });
+
+  it('leaves no rows behind after an UNBALANCED rejection', async () => {
+    const f = await fixture();
+    await withOrgTx(db, f.orgId!, (tx) => insertVoucher(tx, f, [[f.a, '100.00'], [f.b, '-90.00']], 'PY/9999')).catch(() => null);
+    const left = await withOrgTx(db, f.orgId!, (tx) => tx.selectFrom('vouchers').select('id').where('company_id', '=', f.companyId).execute());
+    expect(left).toHaveLength(0);
+    const ents = await withOrgTx(db, f.orgId!, (tx) => tx.selectFrom('voucher_entries').select('id').where('company_id', '=', f.companyId).execute());
+    expect(ents).toHaveLength(0);
+  });
+
+  it('forbids moving an entry to another voucher', async () => {
+    const f = await fixture();
+    await expect(withOrgTx(db, f.orgId!, async (tx) => {
+      await insertVoucher(tx, f, [[f.a, '100.00'], [f.b, '-100.00']], 'PY/0001');
+      const v2 = await insertVoucher(tx, f, [[f.a, '5.00'], [f.b, '-5.00']], 'PY/0002');
+      await sql`update voucher_entries set voucher_id = ${v2} where voucher_id <> ${v2} and ledger_id = ${f.a}`.execute(tx);
+    })).rejects.toThrow(/ENTRY_VOUCHER_IMMUTABLE/);
+  });
+
+  it('refuses to commit without org context', async () => {
+    const f = await fixture();
+    await expect(withOrgTx(db, f.orgId!, async (tx) => {
+      await insertVoucher(tx, f, [[f.a, '100.00'], [f.b, '-90.00']]);
+      await sql`select set_config('app.org_id', '', true)`.execute(tx);
+    })).rejects.toThrow(/NO_ORG_CONTEXT/);
+  });
+
+  it('rejects an entry pointing at a ledger of another company in the same org', async () => {
+    const f = await fixture();
+    const c2 = await http(app).post('/api/v1/companies').set(bearer(f.token)).send({ name: 'Other', stateCode: '27', booksFrom: '2026-04-01' });
+    const b2 = `/api/v1/companies/${c2.body.data.id}`;
+    const g2 = (await http(app).get(`${b2}/groups`).set(bearer(f.token))).body.data[0].id;
+    const foreign = (await http(app).post(`${b2}/ledgers`).set(bearer(f.token)).send({ name: 'Foreign', groupId: g2 })).body.data.id;
+    await expect(withOrgTx(db, f.orgId!, (tx) => insertVoucher(tx, f, [[f.a, '100.00'], [foreign, '-100.00']])))
+      .rejects.toThrow(/foreign key/);
   });
 
   it('rejects a single-entry voucher and an entry-less voucher', async () => {

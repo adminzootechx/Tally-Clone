@@ -1,3 +1,6 @@
+-- Same-company integrity: children also reference parents by (company_id, id).
+alter table ledgers add constraint ledgers_company_id_id_key unique (company_id, id);
+
 create table vouchers (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id),
@@ -21,6 +24,7 @@ create table vouchers (
   updated_at timestamptz not null default now(),
   version int not null default 1,
   unique (org_id, id),
+  unique (company_id, id),
   unique (company_id, voucher_type_id, fy, number),
   unique (company_id, idempotency_key),
   unique (company_id, source_app_id, external_ref),
@@ -46,6 +50,8 @@ create table voucher_entries (
   instrument_date date,
   unique (org_id, id),
   foreign key (org_id, voucher_id) references vouchers(org_id, id) on delete cascade,
+  foreign key (company_id, voucher_id) references vouchers(company_id, id) on delete cascade,
+  foreign key (company_id, ledger_id) references ledgers(company_id, id),
   foreign key (org_id, company_id) references companies(org_id, id),
   foreign key (org_id, ledger_id) references ledgers(org_id, id)
 );
@@ -65,7 +71,8 @@ create table bill_allocations (
   amount numeric(18,2) not null,
   foreign key (org_id, entry_id) references voucher_entries(org_id, id) on delete cascade,
   foreign key (org_id, company_id) references companies(org_id, id),
-  foreign key (org_id, party_ledger_id) references ledgers(org_id, id)
+  foreign key (org_id, party_ledger_id) references ledgers(org_id, id),
+  foreign key (company_id, party_ledger_id) references ledgers(company_id, id)
 );
 create index bill_allocations_party_bill on bill_allocations (company_id, party_ledger_id, bill_name);
 
@@ -95,18 +102,36 @@ end $$;
 -- Checked at commit (deferred): a voucher must have >= 2 entries summing to zero.
 create function check_voucher_balanced() returns trigger
 language plpgsql security invoker set search_path = public, pg_temp as $$
-declare vid uuid; total numeric; cnt int;
+declare ids uuid[]; vid uuid; total numeric; cnt int;
 begin
-  if tg_table_name = 'vouchers' then vid := coalesce(new.id, old.id);
-  else vid := coalesce(new.voucher_id, old.voucher_id); end if;
-  if not exists (select 1 from vouchers where id = vid) then return null; end if;
-  select coalesce(sum(amount), 0), count(*) into total, cnt from voucher_entries where voucher_id = vid;
-  if cnt < 2 then raise exception 'TOO_FEW_LINES' using errcode = 'P0001'; end if;
-  if total <> 0 then
-    raise exception 'UNBALANCED:%', to_char(abs(total), 'FM999999999999990.00') using errcode = 'P0001';
+  -- Without org context RLS would hide the voucher and silently skip the check.
+  if nullif(current_setting('app.org_id', true), '') is null then
+    raise exception 'NO_ORG_CONTEXT' using errcode = 'P0001';
   end if;
+  if tg_table_name = 'vouchers' then ids := array[new.id, old.id];
+  else ids := array[new.voucher_id, old.voucher_id]; end if;
+  for vid in select distinct x from unnest(ids) as x where x is not null loop
+    continue when not exists (select 1 from vouchers where id = vid);
+    select coalesce(sum(amount), 0), count(*) into total, cnt from voucher_entries where voucher_id = vid;
+    if cnt < 2 then raise exception 'TOO_FEW_LINES' using errcode = 'P0001'; end if;
+    if total <> 0 then
+      raise exception 'UNBALANCED:%', to_char(abs(total), 'FM9999999999999999999990.00') using errcode = 'P0001';
+    end if;
+  end loop;
   return null;
 end $$;
+
+create function forbid_entry_reparent() returns trigger
+language plpgsql security invoker set search_path = public, pg_temp as $$
+begin
+  if new.voucher_id is distinct from old.voucher_id or new.company_id is distinct from old.company_id
+     or new.org_id is distinct from old.org_id then
+    raise exception 'ENTRY_VOUCHER_IMMUTABLE' using errcode = 'P0001';
+  end if;
+  return new;
+end $$;
+create trigger voucher_entry_immutable before update on voucher_entries
+  for each row execute function forbid_entry_reparent();
 
 create constraint trigger voucher_balanced after insert or update or delete on voucher_entries
   deferrable initially deferred for each row execute function check_voucher_balanced();
