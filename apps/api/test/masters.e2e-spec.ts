@@ -108,4 +108,49 @@ describe('masters', () => {
     expect((await http(app).get(`${t.base}/groups`).set(bearer(vt))).status).toBe(200);
     expect((await http(app).post(`${t.base}/ledgers`).set(bearer(vt)).send({ name: 'X', groupId: t.g('Sundry Debtors') })).status).toBe(403);
   });
+
+  it('group moves: propagate, billwise block, cycle, cross-nature', async () => {
+    const t = await setup();
+    const a = (await t.post('groups', { name: 'A', parentId: t.g('Sundry Debtors') })).body.data.id;
+    const b = (await t.post('groups', { name: 'B', parentId: a })).body.data.id;
+    const led = (await t.post('ledgers', { name: 'Bw', groupId: b, billwise: true })).body.data.id;
+    const blocked = await t.patch(`groups/${a}`, { parentId: t.g('Fixed Assets') });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toMatchObject({ code: 'BILLWISE_LEDGERS_IN_GROUP', field: 'parentId' });
+    expect((await t.patch(`ledgers/${led}`, { billwise: false })).status).toBe(200);
+    const ok = await t.patch(`groups/${a}`, { parentId: t.g('Fixed Assets') });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.behavesAs).toBeNull();
+    const list = (await t.get('groups')).body.data as any[];
+    expect(list.find((x) => x.id === b).behavesAs).toBeNull();
+    const cyc = await t.patch(`groups/${a}`, { parentId: b });
+    expect(cyc.status).toBe(400);
+    expect(cyc.body.error.field).toBe('parentId');
+    const nat = await t.patch(`groups/${a}`, { parentId: t.g('Capital Account') });
+    expect(nat.status).toBe(400);
+    expect(nat.body.error.field).toBe('parentId');
+  });
+
+  it('system ledger cannot be deleted; soft-deleted ledger stays readable', async () => {
+    const t = await setup();
+    const pl = (await t.get('ledgers/search?q=profit')).body.data[0];
+    const d = await t.del(`ledgers/${pl.id}`);
+    expect(d.status).toBe(409);
+    expect(d.body.error.code).toBe('SYSTEM_LEDGER');
+    const l = (await t.post('ledgers', { name: 'Temp', groupId: t.g('Sundry Debtors') })).body.data.id;
+    await t.del(`ledgers/${l}`);
+    expect((await t.get('ledgers/search?q=temp')).body.data).toEqual([]);
+    expect((await t.get(`ledgers/${l}`)).body.data).toMatchObject({ id: l, active: false });
+  });
+
+  it('normalises GSTIN, distinguishes length vs validity, tolerates array q', async () => {
+    const t = await setup();
+    const ok = await t.post('ledgers', { name: 'G', groupId: t.g('Sundry Debtors'), gstin: ' 27aapfu0939f1zv ' });
+    expect(ok.body.data.gstin).toBe('27AAPFU0939F1ZV');
+    const short = await t.post('ledgers', { name: 'G2', groupId: t.g('Sundry Debtors'), gstin: '27AAPFU0939F1Z' });
+    expect(short.body.error).toMatchObject({ code: 'INVALID_GSTIN', message: 'GSTIN has 15 characters; this has 14.' });
+    const bad = await t.post('ledgers', { name: 'G3', groupId: t.g('Sundry Debtors'), gstin: '27AAPFU0939F1ZX' });
+    expect(bad.body.error).toMatchObject({ code: 'INVALID_GSTIN', message: "This GSTIN isn't valid. Check it for typos.", field: 'gstin' });
+    expect((await t.get('ledgers/search?q=a&q=b')).status).toBe(200);
+  });
 });

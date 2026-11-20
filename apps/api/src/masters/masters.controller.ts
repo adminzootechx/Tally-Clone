@@ -87,6 +87,14 @@ export class MastersController {
             select g.id from groups g join d on g.parent_id = d.id) select id from d`.execute(tx);
         const subtree = rows.map((r) => r.id);
         if (subtree.includes(parent.id)) throw new AppError('BAD_REQUEST', "A group can't move under itself.", 400, 'parentId');
+        if (parent.behaves_as !== 'sundry_debtor' && parent.behaves_as !== 'sundry_creditor') {
+          const bw = await tx.selectFrom('ledgers').select('id').where('group_id', 'in', subtree)
+            .where('active', '=', true).where('billwise', '=', true).limit(1).executeTakeFirst();
+          if (bw) {
+            throw new AppError('BILLWISE_LEDGERS_IN_GROUP',
+              'This group has bill-wise ledgers. Turn off bill-by-bill on them before moving it.', 409, 'parentId');
+          }
+        }
         await tx.updateTable('groups').set({ parent_id: parent.id }).where('id', '=', id).execute();
         await tx.updateTable('groups').set({ affects_gross_profit: parent.affects_gross_profit, behaves_as: parent.behaves_as })
           .where('id', 'in', subtree).execute();
@@ -125,7 +133,8 @@ export class MastersController {
   // ---------- ledgers ----------
   // Declared before ledgers/:id so "search" is not read as an id.
   @Get('ledgers/search')
-  search(@Ctx() ctx: RequestCtx, @Query('q') q = '', @Query('limit') limit?: string, @Query('context') context = 'any') {
+  search(@Ctx() ctx: RequestCtx, @Query('q') qRaw: unknown = '', @Query('limit') limit?: string, @Query('context') context = 'any') {
+    const q = typeof qRaw === 'string' ? qRaw : '';
     const n = Math.min(Math.max(parseInt(limit ?? '8', 10) || 8, 1), 50);
     const like = q.replace(/[\\%_]/g, '\\$&');
     const ctxFilter: ('bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor')[] | null = context === 'bank_cash' ? ['bank', 'cash']
@@ -259,9 +268,11 @@ function fields(b: any) {
   }
   if (b?.billwise !== undefined && typeof b.billwise !== 'boolean') throw bad('BAD_REQUEST', 'billwise must be true or false.', 'billwise');
   const code = opt(b, 'code', 30);
-  const gstin = opt(b, 'gstin', 15);
+  const gstinRaw = opt(b, 'gstin', 50);
+  const gstin = gstinRaw ? gstinRaw.toUpperCase() : gstinRaw;
   if (gstin && !isValidGstin(gstin)) {
-    throw bad('INVALID_GSTIN', `GSTIN has 15 characters; this has ${gstin.length}. (The checksum is also validated.)`, 'gstin');
+    throw bad('INVALID_GSTIN', gstin.length !== 15
+      ? `GSTIN has 15 characters; this has ${gstin.length}.` : "This GSTIN isn't valid. Check it for typos.", 'gstin');
   }
   const partyStateCode = opt(b, 'partyStateCode', 2);
   if (partyStateCode && !(/^\d{2}$/.test(partyStateCode) && +partyStateCode >= 1 && +partyStateCode <= 38)) {
