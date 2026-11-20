@@ -1,0 +1,81 @@
+import { parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
+import { sql, Transaction } from 'kysely';
+import type { DB } from '../db/database';
+import { ledgerBalance } from '../masters/ledgers.service';
+
+export type Side = 'receivable' | 'payable';
+export interface Bill { billName: string; billDate: string; dueDate: string | null; pending: { dr: string; cr: string }; overdueDays: number }
+
+const day = (s: string) => Date.parse(s + 'T00:00:00Z') / 86400000;
+
+/** Open bills (kind new_ref/agst_ref/advance, net <> 0) of the given party ledgers. `amount` is Dr+. */
+async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: string[], asOf: string) {
+  if (!ledgerIds.length) return [];
+  const { rows } = await sql<{ party: string; bill_name: string; bill_date: string; due_date: string | null; amount: string }>`
+    select b.party_ledger_id as party, b.bill_name,
+           to_char(min(b.bill_date), 'YYYY-MM-DD') as bill_date,
+           to_char(min(b.due_date) filter (where b.kind = 'new_ref'), 'YYYY-MM-DD') as due_date,
+           sum(b.amount)::text as amount
+    from bill_allocations b
+      join voucher_entries e on e.id = b.entry_id
+      join vouchers v on v.id = e.voucher_id
+    where b.company_id = ${companyId} and v.status = 'active' and v.date <= ${asOf}::date
+      and b.kind in ('new_ref', 'agst_ref', 'advance')
+      and b.party_ledger_id in (${sql.join(ledgerIds)})
+    group by 1, 2 having sum(b.amount) <> 0
+    order by 4 nulls last, 2`.execute(tx);
+  return rows.map((r) => ({
+    party: r.party, amount: parseMoney(r.amount),
+    bill: {
+      billName: r.bill_name, billDate: r.bill_date, dueDate: r.due_date,
+      pending: splitDrCr(r.amount),
+      overdueDays: r.due_date ? Math.max(0, day(asOf) - day(r.due_date)) : 0,
+    } as Bill,
+  }));
+}
+
+export const openBillsOfLedger = async (tx: Transaction<DB>, companyId: string, ledgerId: string, asOf: string) =>
+  (await openBills(tx, companyId, [ledgerId], asOf)).map((r) => r.bill);
+
+const bucketOf = (b: Bill) =>
+  !b.dueDate || b.overdueDays === 0 ? 'notDue' : b.overdueDays <= 30 ? 'd1_30' : b.overdueDays <= 90 ? 'd31_90' : 'd90Plus';
+
+/** Receivable: Dr positive. Payable: Cr positive. Buckets/total are signed for the side asked; party/bill pending is {dr,cr}. */
+export async function outstanding(tx: Transaction<DB>, companyId: string, side: Side, asOf: string) {
+  const sign = side === 'receivable' ? 1 : -1;
+  const parties = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
+    .select(['l.id', 'l.name'])
+    .where('l.company_id', '=', companyId)
+    .where('g.behaves_as', '=', side === 'receivable' ? 'sundry_debtor' : 'sundry_creditor')
+    .orderBy('l.name').execute();
+  const bills = await openBills(tx, companyId, parties.map((p) => p.id), asOf);
+
+  const buckets: Record<string, ReturnType<typeof parseMoney>> = { notDue: parseMoney("0.00"), d1_30: parseMoney("0.00"), d31_90: parseMoney("0.00"), d90Plus: parseMoney("0.00") };
+  let billTotal = parseMoney("0.00");
+  let groupBalance = parseMoney("0.00");
+  const out = [];
+  for (const p of parties) {
+    groupBalance = groupBalance.plus((await ledgerBalance(tx, p.id, asOf)).times(sign));
+    const mine = bills.filter((b) => b.party === p.id);
+    if (!mine.length) continue;
+    let sum = parseMoney("0.00");
+    for (const { amount, bill } of mine) {
+      const s = amount.times(sign);
+      sum = sum.plus(amount);
+      billTotal = billTotal.plus(s);
+      const k = bucketOf(bill);
+      buckets[k] = buckets[k].plus(s);
+    }
+    out.push({ ledgerId: p.id, name: p.name, pending: splitDrCr(toMoneyString(sum)), bills: mine.map((m) => m.bill) });
+  }
+  const unallocated = groupBalance.minus(billTotal);
+  return {
+    parties: out,
+    buckets: {
+      notDue: toMoneyString(buckets.notDue), d1_30: toMoneyString(buckets.d1_30),
+      d31_90: toMoneyString(buckets.d31_90), d90Plus: toMoneyString(buckets.d90Plus),
+      unallocated: toMoneyString(unallocated),
+    },
+    total: toMoneyString(groupBalance),
+  };
+}
