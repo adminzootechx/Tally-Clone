@@ -66,6 +66,18 @@ export class PostingService {
     return voucher;
   }
 
+  /** Bank reconciliation: when the bank cleared these entries, or null. Not part of the books, so allowed in a locked period. */
+  async setBankDate(tx: Tx, ctx: RequestCtx, entryIds: string[], date: string | null) {
+    const r = await tx.updateTable('voucher_entries').set({ bank_date: date }).where('company_id', '=', ctx.companyId!).where('id', 'in', entryIds).executeTakeFirst();
+    if (Number(r.numUpdatedRows) !== entryIds.length) throw notFound();
+  }
+
+  /** A voucher the bank statement is matched to would leave the reconciliation wrong if it changed. */
+  private async checkNotReconciled(tx: Tx, voucherId: string) {
+    const r = await tx.selectFrom('voucher_entries').select('id').where('voucher_id', '=', voucherId).where('bank_date', 'is not', null).limit(1).executeTakeFirst();
+    if (r) throw new AppError('VOUCHER_RECONCILED', 'This voucher is reconciled with the bank. Undo the bank match or bank date first.', 409);
+  }
+
   /** Pending amount of a bill: Dr positive. */
   async billPending(tx: Tx, companyId: string, partyLedgerId: string, billName: string, excludeId?: string) {
     const { open } = await tx.selectFrom('bill_allocations as ba')
@@ -131,6 +143,7 @@ export class PostingService {
         if (!old) throw notFound();
         if (!perms.includes('voucher.alter_any') && old.created_by_user_id !== ctx.userId) throw this.forbidden();
         this.checkEditable(old);
+        await this.checkNotReconciled(tx, id);
         if (old.mode === 'invoice') throw new AppError('INVOICE_READONLY', 'Cancel this invoice and enter it again.', 409);
         if (old.version !== version) this.conflict();
         if (input.voucherTypeId !== old.voucher_type_id) {
@@ -167,6 +180,7 @@ export class PostingService {
       const old = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!old) throw notFound();
       this.checkEditable(old);
+      await this.checkNotReconciled(tx, id);
       checkDate(old.date, co, false);
       const before = await this.render(tx, ctx, old);
       await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })

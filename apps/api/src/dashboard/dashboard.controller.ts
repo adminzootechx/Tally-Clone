@@ -5,6 +5,7 @@ import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { addDays, asOfOf } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
+import { isReconciled } from '../banking/banking.service';
 import { ledgerBalances } from '../reports/balances';
 import { outstanding } from '../reports/outstanding.service';
 import { incomeExpense } from '../reports/statements.service';
@@ -19,15 +20,14 @@ export class DashboardController {
     const d = asOfOf(asOf);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const bal = await ledgerBalances(tx, ctx.companyId!, { to: d });
-      const { rows } = await sql<{ id: string; name: string; last4: string | null; kind: 'bank' | 'cash'; reconciled_upto: string | null; reconciled: boolean }>`
-        select l.id, l.name, l.bank_account_no_last4 as last4, g.behaves_as as kind,
-               to_char(l.reconciled_upto, 'YYYY-MM-DD') as reconciled_upto,
-               (g.behaves_as = 'bank' and l.reconciled_upto is not null
-                 and not exists (select 1 from voucher_entries e join vouchers v on v.id = e.voucher_id
-                                 where e.ledger_id = l.id and v.status = 'active'
-                                   and v.date <= l.reconciled_upto and e.bank_date is null)) as reconciled
+      const { rows: found } = await sql<{ id: string; name: string; last4: string | null; kind: 'bank' | 'cash'; reconciled_upto: string | null }>`
+        select l.id, l.name, l.bank_account_no_last4 as last4, g.behaves_as as kind, to_char(l.reconciled_upto, 'YYYY-MM-DD') as reconciled_upto
         from ledgers l join groups g on g.id = l.group_id
         where l.company_id = ${ctx.companyId!} and l.active and g.behaves_as in ('bank', 'cash')`.execute(tx);
+      // The tick holds only while the reconciliation on that date still agrees; a later backdated entry takes it away.
+      const rows = await Promise.all(found.map(async (r) => ({
+        ...r, reconciled: r.kind === 'bank' && !!r.reconciled_upto && (await isReconciled(tx, ctx.companyId!, r.id, r.reconciled_upto)),
+      })));
       const z = parseMoney('0.00');
       const out = rows.map((r) => ({ r, b: bal.get(r.id) ?? z }))
         .sort((x, y) => (x.r.kind === y.r.kind ? y.b.comparedTo(x.b) : x.r.kind === 'bank' ? -1 : 1));

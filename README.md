@@ -47,5 +47,7 @@ pnpm test           # runs apps/api and packages/shared suites
 - `companies/:id/invoices` - sales, purchase, credit and debit notes; `invoices/preview` computes without saving
 - `companies/:id/items`, `stock-journals`, `landed-costs`, `stock-docs` - stock
 - `companies/:id/gst-registrations`, `gst/set-off`, `reports/gst` - GST, per GSTIN
+- `companies/:id/bank/:ledgerId` (+ `/statement`, `/match`, `/clear`, `/reconciled`, `/brs`), `bank/lines/:id/unmatch|voucher` - bank reconciliation
+- `companies/:id/reports/gstr1`, `reports/gstr3b` - returns for a month and GSTIN, as portal JSON plus a summary
 - `companies/:id/reports/stock`, `reports/health` - stock value; books-health checks that prove the parts agree
 - `health`

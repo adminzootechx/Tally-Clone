@@ -3,6 +3,7 @@ import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { call, Company, Group, Item, Ledger, Me, Reg, setToken, signedIn, useGet, VType } from './api';
 import { Auth } from './screens/auth';
+import { Banking } from './screens/banking';
 import { Home } from './screens/home';
 import { Invoice, InvoiceList } from './screens/invoice';
 import { Items, Ledgers, Statement, StockJournal } from './screens/masters';
@@ -26,7 +27,7 @@ const go = (h: string) => { location.hash = h; };
 const NAV: [string, string, string[]][] = [
   ['/', 'Home', ['dashboard.view']], ['/vouchers', 'Vouchers', ['voucher.create', 'report.view']], ['/sales', 'Sales', ['voucher.create', 'report.view']],
   ['/purchases', 'Purchases', ['voucher.create', 'report.view']], ['/ledgers', 'Ledgers', ['report.view', 'masters.manage']],
-  ['/stock', 'Stock', ['report.view', 'masters.manage']], ['/reports', 'Reports', ['report.view']], ['/setup', 'Set up', ['company.manage', 'users.manage']],
+  ['/stock', 'Stock', ['report.view', 'masters.manage']], ['/banking', 'Banking', ['voucher.alter_any', 'report.view']], ['/reports', 'Reports', ['report.view']], ['/setup', 'Set up', ['company.manage', 'users.manage']],
 ];
 const FKEYS: Record<string, string> = { F4: '/vouchers/new/contra', F5: '/vouchers/new/payment', F6: '/vouchers/new/receipt', F7: '/vouchers/new/journal', F8: '/sales/new', F9: '/purchases/new' };
 
@@ -109,6 +110,7 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
   }
   if (a === 'ledgers') return b ? <Statement key={b} id={b} /> : <Ledgers />;
   if (a === 'stock') return b === 'journal' ? <StockJournal /> : <Items />;
+  if (a === 'banking') return <Banking key={b} id={b || undefined} />;
   if (a === 'reports') return <Reports which={b || 'balance-sheet'} />;
   if (a === 'setup') return <Setup />;
   if (a === 'new-company') return <NewCompany onDone={onCompany} />;

@@ -1,6 +1,7 @@
 import { fyOf, parseMoney, toMoneyString } from '@bahi/shared';
 import { sql, Transaction } from 'kysely';
 import type { DB } from '../db/database';
+import { brs } from '../banking/banking.service';
 import { stockValuation } from '../stock/stock.service';
 import { balanceSheet, profitLoss, trialBalance } from './statements.service';
 
@@ -72,6 +73,22 @@ export async function health(tx: Tx, companyId: string, asOf: string): Promise<C
       left join lateral (select sum(b.amount) as s from bill_allocations b where b.entry_id = e.id) b on true
     where l.company_id = ${companyId} and l.billwise and v.status = 'active' group by l.id, l.name having sum(e.amount) <> sum(coalesce(b.s, 0))`);
   add('bills', 'Bills add up to each party ledger', '0', String(bills.length), bills);
+
+  const bm = await names(sql<{ n: string }>`
+    select l.name || ' ' || to_char(s.txn_date, 'DD Mon YYYY') || ' ' || s.amount::text as n
+    from bank_statement_lines s join ledgers l on l.id = s.ledger_id join bank_matches m on m.line_id = s.id join voucher_entries e on e.id = m.entry_id
+    where s.company_id = ${companyId} group by s.id, l.name, s.txn_date, s.amount
+    having sum(e.amount) <> s.amount or bool_or(e.bank_date is distinct from s.txn_date)`);
+  add('bank_matches', 'Each matched bank statement line equals its book entries', '0', String(bm.length), bm);
+  const { rows: banks } = await sql<{ id: string; name: string; last: string }>`
+    select s.ledger_id as id, l.name, to_char(max(s.txn_date), 'YYYY-MM-DD') as last from bank_statement_lines s join ledgers l on l.id = s.ledger_id
+    where s.company_id = ${companyId} and s.txn_date <= ${asOf}::date group by 1, 2 order by 2`.execute(tx);
+  const bankOff: string[] = [];
+  for (const b of banks) {
+    const r = await brs(tx, companyId, b.id, b.last);
+    if (r.difference !== null && r.difference !== '0.00') bankOff.push(`${b.name} on ${b.last}: differs by ${r.difference}`);
+  }
+  if (banks.length) add('bank_statement', 'Books, after items not yet through the bank, equal the bank statement', '0', String(bankOff.length), bankOff);
 
   const gaps = await names(sql<{ n: string }>`
     select t.name || ' ' || v.fy as n from vouchers v join voucher_types t on t.id = v.voucher_type_id

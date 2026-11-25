@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query } from '@nestjs/common';
-import { gstSetOff, Heads, parseMoney, SetOff, STATES, toMoneyString } from '@bahi/shared';
+import { GstDoc, gstr1, gstr3b, gstSetOff, Heads, parseMoney, SetOff, STATES, toMoneyString } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
@@ -143,6 +143,20 @@ export class GstController {
     });
   }
 
+  /** GSTR-1 (sales and credit notes) for one GSTIN and month, as the portal's JSON plus a summary. */
+  @Get('reports/gstr1') @Requires('report.view')
+  r1(@Ctx() ctx: RequestCtx, @Query('month') month?: string, @Query('gstRegistrationId') reg?: string) {
+    const id = regId(reg);
+    return withOrgTx(this.db, ctx.orgId, async (tx) => { const x = await returnDocs(tx, ctx.companyId!, id, month); return gstr1(x.gstin, x.month, x.docs); });
+  }
+
+  /** GSTR-3B for one GSTIN and month. */
+  @Get('reports/gstr3b') @Requires('report.view')
+  r3b(@Ctx() ctx: RequestCtx, @Query('month') month?: string, @Query('gstRegistrationId') reg?: string) {
+    const id = regId(reg);
+    return withOrgTx(this.db, ctx.orgId, async (tx) => { const x = await returnDocs(tx, ctx.companyId!, id, month); return gstr3b(x.gstin, x.month, x.docs); });
+  }
+
   /** Posts the month's credit set-off as a journal. Running it again finds nothing left to set off. */
   @Post('gst/set-off') @Requires('voucher.alter_any') @HttpCode(201)
   setOff(@Ctx() ctx: RequestCtx, @Body() b: any, @Headers('idempotency-key') key?: string) {
@@ -175,4 +189,26 @@ export class GstController {
       return { voucherId: v.id, number: v.number, ...r };
     });
   }
+}
+
+/** Every invoice and note of one GSTIN dated in the month, cancelled ones included (they count in documents issued). */
+async function returnDocs(tx: Tx, companyId: string, registrationId: string, month: unknown) {
+  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new AppError('BAD_REQUEST', 'Choose a month.', 400, 'month');
+  const from = month + '-01', to = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).toISOString().slice(0, 10);
+  const reg = await tx.selectFrom('gst_registrations').select('gstin').where('id', '=', registrationId).where('company_id', '=', companyId).executeTakeFirst();
+  if (!reg) throw new AppError('NOT_FOUND', 'Not found.', 404);
+  const { rows } = await sql<any>`
+    select v.id, i.kind, v.voucher_type_id as series, v.number, to_char(v.date, 'YYYY-MM-DD') as date, v.status = 'cancelled' as cancelled,
+      i.party_gstin as "partyGstin", coalesce(i.place_of_supply, '') as pos, i.inter_state as "interState", i.reverse_charge as "reverseCharge", i.total::text as total,
+      o.total::text as o_total, o.inter_state as o_inter, to_char(ov.date, 'YYYY-MM-DD') as o_date
+    from invoices i join vouchers v on v.id = i.voucher_id left join invoices o on o.voucher_id = i.against_voucher_id left join vouchers ov on ov.id = o.voucher_id
+    where i.company_id = ${companyId} and i.gst_registration_id = ${registrationId} and v.date between ${from}::date and ${to}::date`.execute(tx);
+  const { rows: lines } = rows.length ? await sql<any>`
+    select voucher_id, hsn, unit, qty::text as qty, gst_rate::text as rate, taxable::text as taxable, igst::text as igst, cgst::text as cgst,
+      sgst::text as sgst, cess::text as cess, itc_eligible as "itcEligible"
+    from invoice_lines where voucher_id = any(${rows.map((r) => r.id)}::uuid[]) order by voucher_id, line_no`.execute(tx) : { rows: [] as any[] };
+  const by = new Map<string, any[]>();
+  for (const { voucher_id, ...l } of lines) by.set(voucher_id, [...(by.get(voucher_id) ?? []), l]);
+  const docs: GstDoc[] = rows.map(({ id, o_total, o_inter, o_date, ...r }) => ({ ...r, original: o_total ? { total: o_total, interState: o_inter, date: o_date } : null, lines: by.get(id) ?? [] }));
+  return { gstin: reg.gstin.trim(), month, docs };
 }

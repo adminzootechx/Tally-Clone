@@ -118,19 +118,68 @@ function Outstanding({ side }: { side: 'receivable' | 'payable' }) {
 const HEADS = ['igst', 'cgst', 'sgst', 'cess'] as const, HN = { igst: 'IGST', cgst: 'CGST', sgst: 'SGST', cess: 'Cess' };
 const SEC: Record<string, string> = { outward: 'Sales less credit notes', outwardReverseCharge: 'Sales under reverse charge', inward: 'Purchases less debit notes', inwardReverseCharge: 'Purchases under reverse charge' };
 function Gst() {
+  const { regs } = useApp();
+  const [view, setView] = useState<'summary' | 'gstr1' | 'gstr3b'>('summary');
+  const [reg, setReg] = useState(regs[0]?.id ?? '');
+  if (!reg) return <Page title="GST"><div className="sched"><Empty text="Add your GSTIN to see GST figures."><a className="btn pri" href="#/setup">Add GSTIN</a></Empty></div></Page>;
+  const pick = <div className="seg" role="group" aria-label="GST view">{([['summary', 'Summary'], ['gstr1', 'GSTR-1'], ['gstr3b', 'GSTR-3B']] as const).map(([k, t]) => <button key={k} aria-pressed={view === k} onClick={() => setView(k)}>{t}</button>)}</div>;
+  return view === 'summary' ? <GstSummary reg={reg} setReg={setReg} pick={pick} /> : <Return key={view} which={view} reg={reg} setReg={setReg} pick={pick} />;
+}
+
+const MONTHS = (() => {
+  const d = today(), out: [string, string][] = [];
+  for (let y = +d.slice(0, 4), m = +d.slice(5, 7), i = 0; i < 18; i++, m = m === 1 ? 12 : m - 1, y = m === 12 ? y - 1 : y) {
+    const k = `${y}-${String(m).padStart(2, '0')}`;
+    out.push([k, new Date(k + '-01T00:00:00Z').toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })]);
+  }
+  return out;
+})();
+/** Last finished month by default: that is the one being filed. */
+const lastMonth = () => MONTHS[1][0];
+
+function Return({ which, reg, setReg, pick }: { which: 'gstr1' | 'gstr3b'; reg: string; setReg: (v: string) => void; pick: React.ReactNode }) {
+  const { base, regs } = useApp();
+  const [month, setMonth] = useState(lastMonth());
+  const q = useGet<any>(`${base}/reports/${which}?month=${month}&gstRegistrationId=${reg}`);
+  const gstin = regs.find((r) => r.id === reg)?.gstin ?? '';
+  const name = which === 'gstr1' ? 'GSTR-1' : 'GSTR-3B';
+  const download = (json: unknown) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/json' }));
+    a.download = `${name}_${gstin}_${month.slice(5)}${month.slice(0, 4)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return (
+    <Page title={name} lead={which === 'gstr1' ? 'Sales and credit notes of the month, arranged as the return asks.' : 'Summary return: tax on sales, purchases under reverse charge, and input credit.'}
+      actions={<>{pick}<Load q={q}>{(x) => <button className="btn pri" onClick={() => download(x.json)}>Download JSON</button>}</Load></>}>
+      <div className="grid" style={{ maxWidth: 560 }}><Select label="GSTIN" value={reg} set={setReg} options={regs.map((r): [string, string] => [r.id, `${r.label ?? r.stateName} · ${r.gstin}`])} /><Select label="Month" value={month} set={setMonth} options={MONTHS} /></div>
+      <Load q={q}>{(x) => <>
+        {x.warnings.map((w: string) => <Msg key={w} kind="warn">{w}</Msg>)}
+        <div className="sched"><div className="tw"><table><thead><tr><th>Table</th>{which === 'gstr1' && <th className="num">Documents</th>}<th className="num">Taxable</th><th className="num">IGST</th><th className="num">CGST</th><th className="num">SGST</th><th className="num">Cess</th></tr></thead>
+          <tbody>{x.summary.map((s: any) => <tr key={s.section + s.label}><td>{s.label}</td>{which === 'gstr1' && <td className="num">{s.count}</td>}{['taxable', 'igst', 'cgst', 'sgst', 'cess'].map((h) => <td key={h} className="num">{figOr0(s[h])}</td>)}</tr>)}</tbody>
+          {which === 'gstr3b' && <tfoot><tr><td>Tax due on sales and reverse charge</td><td /><td className="num"><span>{figOr0(x.payable.igst)}</span></td><td className="num"><span>{figOr0(x.payable.cgst)}</span></td><td className="num"><span>{figOr0(x.payable.sgst)}</span></td><td className="num"><span>{figOr0(x.payable.cess)}</span></td></tr></tfoot>}
+          </table>{!x.summary.length && <Empty text="No invoices for this GSTIN in this month." />}</div></div>
+        {which === 'gstr1' && <p className="muted">{x.documents.issued} documents issued, {x.documents.cancelled} cancelled.</p>}
+        <Msg kind="warn">Before your first filing from Bahi, open this file in the GST Offline Tool to check it. The portal's file format isn't published, so it is matched to what the tool exports.</Msg>
+      </>}</Load>
+    </Page>
+  );
+}
+
+function GstSummary({ reg, setReg, pick }: { reg: string; setReg: (v: string) => void; pick: React.ReactNode }) {
   const { base, regs, can } = useApp();
-  const [reg, setReg] = useState(regs[0]?.id ?? ''), [from, setFrom] = useState(today().slice(0, 8) + '01'), [to, setTo] = useState(today());
+  const [from, setFrom] = useState(today().slice(0, 8) + '01'), [to, setTo] = useState(today());
   const q = useGet<any>(reg && from <= to ? `${base}/reports/gst?from=${from}&to=${to}&gstRegistrationId=${reg}` : null);
   const [msg, setMsg] = useState<{ k: 'good' | 'bad'; t: string } | null>(null);
   const key = useRef(crypto.randomUUID());
-  if (!reg) return <Page title="GST"><div className="sched"><Empty text="Add your GSTIN to see GST figures."><a className="btn pri" href="#/setup">Add GSTIN</a></Empty></div></Page>;
   const setOff = async () => {
     try { const r = await post(`${base}/gst/set-off`, { date: to, gstRegistrationId: reg }, key.current); key.current = crypto.randomUUID(); setMsg({ k: 'good', t: `Credit set off in journal ${r.number}.` }); q.reload(); } catch (e) { setMsg({ k: 'bad', t: (e as ApiError).message }); }
   };
   const row = (name: string, o: any) => <tr key={name}><td>{name}</td>{HEADS.map((h) => <td key={h} className="num">{figOr0(o[h])}</td>)}</tr>;
   const heads = <>{HEADS.map((h) => <th key={h} className="num">{HN[h]}</th>)}</>;
   return (
-    <Page title="GST" lead="Figures for GSTR-1 and GSTR-3B, from your invoices and ledgers." actions={<PrintBtn />}>
+    <Page title="GST" lead="Tax on invoices for any dates, and what is owed against the credit in your ledgers." actions={<>{pick}<PrintBtn /></>}>
       <div className="grid" style={{ maxWidth: 760 }}><Select label="GSTIN" value={reg} set={setReg} options={regs.map((r): [string, string] => [r.id, `${r.label ?? r.stateName} · ${r.gstin}`])} /><Text label="From" type="date" value={from} set={setFrom} /><Text label="To" type="date" value={to} set={setTo} /></div>
       {msg && <Msg kind={msg.k}>{msg.t}</Msg>}
       <Load q={q}>{(x) => <>

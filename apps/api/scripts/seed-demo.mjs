@@ -77,5 +77,17 @@ for (const [i, m] of months.entries()) {
 await V('receipt', '2026-09-30', [{ ledgerId: bank, dr: '6250.00' }, { ledgerId: interest, cr: '6250.00' }]);
 await V('payment', '2026-06-06', [{ ledgerId: freight, dr: '2400.00' }, { ledgerId: bank, cr: '2400.00' }]);
 await sell('2026-11-22', shah, [{ ledgerId: sales, amount: '15000.00', description: 'Design and CAD fees', hsn: '9983', gstRate: '18' }], { gstRegistrationId: mum });
+// A bank statement up to 15 Nov: book entries clear a day or two later, plus monthly charges the books don't have yet.
+const book = await call('GET', `${B}/ledgers/${bank}/statement?from=2026-04-01&to=2026-11-15`);
+const later = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
+const st = book.rows.map((r, i) => ({ date: later(r.date, i % 3), description: r.particulars, ref: '', amount: r.dr ? r.dr : '-' + r.cr }))
+  .filter((l) => l.date <= '2026-11-15');
+for (const m of ['04', '05', '06', '07', '08', '09', '10']) st.push({ date: `2026-${m}-28`, description: 'Account maintenance charges incl GST', ref: '', amount: '-590.00' });
+st.sort((x, y) => x.date.localeCompare(y.date));
+let paise = 540000000n; // opening 54,00,000.00
+for (const l of st) { paise += BigInt(l.amount.replace('.', '')); l.balance = `${paise / 100n}.${String(paise % 100n).padStart(2, '0')}`; }
+await post(`/bank/${bank}/statement`, { lines: st });
+const rec = await call('GET', `${B}/bank/${bank}`);
+await post(`/bank/${bank}/match`, { matches: rec.suggestions.map((x) => ({ lineId: x.lineId, entryIds: [x.entryId] })) });
 const bad = (await call('GET', `${B}/reports/health`)).filter((c) => !c.ok);
 console.log(bad.length ? JSON.stringify(bad, null, 1) : 'Sample company ready. Every books-health check agrees.');

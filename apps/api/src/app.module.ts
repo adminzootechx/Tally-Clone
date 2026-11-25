@@ -11,6 +11,7 @@ import { MastersController } from './masters/masters.controller';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
+import { BankingController } from './banking/banking.controller';
 import { GstController } from './gst/gst.controller';
 import { HealthController } from './health.controller';
 import { InvoicesController } from './invoices/invoices.controller';
@@ -19,7 +20,7 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, StockController, InvoicesController, GstController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, StockController, InvoicesController, GstController, BankingController],
   providers: [
     InvoicesService,
     { provide: APP_GUARD, useClass: SessionGuard },

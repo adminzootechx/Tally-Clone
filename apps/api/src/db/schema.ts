@@ -103,6 +103,12 @@ export interface StockMovesTable {
   share: string | null; of_voucher_id: string | null;
 }
 
+export interface BankStatementLinesTable {
+  id: Id; seq: Generated<string>; org_id: string; company_id: string; ledger_id: string; txn_date: string; description: string | null; ref: string | null;
+  amount: string; balance: string | null; line_key: Buffer; imported_by: string | null; imported_at: Ts;
+}
+export interface BankMatchesTable { org_id: string; company_id: string; line_id: string; entry_id: string }
+
 export interface DB {
   orgs: OrgsTable;
   users: UsersTable;
@@ -124,4 +130,6 @@ export interface DB {
   invoice_lines: InvoiceLinesTable;
   stock_docs: StockDocsTable;
   stock_moves: StockMovesTable;
+  bank_statement_lines: BankStatementLinesTable;
+  bank_matches: BankMatchesTable;
 }
