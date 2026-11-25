@@ -60,7 +60,7 @@ export class DashboardController {
       // Cr is what we owe; bills carry {dr,cr} pending, so side-positive = cr − dr.
       const dueThisWeek = parties.flatMap((p) => p.bills)
         .filter((b) => b.dueDate && b.dueDate <= lim)
-        .reduce((a, b) => a.plus(parseMoney(b.pending.cr)).minus(parseMoney(b.pending.dr)), parseMoney('0.00'));
+        .reduce((a, b) => a.plus(parseMoney(b.pending.cr || '0')).minus(parseMoney(b.pending.dr || '0')), parseMoney('0.00'));
       return { buckets, total, dueThisWeek: toMoneyString(dueThisWeek) };
     });
   }

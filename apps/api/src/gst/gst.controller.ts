@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query } from '@nestjs/common';
-import { gstSetOff, Heads, parseMoney, SetOff, toMoneyString } from '@bahi/shared';
+import { gstSetOff, Heads, parseMoney, SetOff, STATES, toMoneyString } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
@@ -11,7 +11,7 @@ import { withOrgTx } from '../db/tx';
 import { isValidGstin } from '../masters/gstin';
 import { ledgerBalances } from '../reports/balances';
 import { PostingService } from '../vouchers/posting.service';
-import { STATES } from './states';
+
 
 type Tx = Transaction<DB>;
 const HEADS = ['igst', 'cgst', 'sgst', 'cess'] as const;

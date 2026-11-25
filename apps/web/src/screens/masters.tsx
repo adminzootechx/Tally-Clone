@@ -1,0 +1,155 @@
+import { Plus, Trash2 } from 'lucide-react';
+import { FormEvent, useMemo, useRef, useState } from 'react';
+import { ApiError, get, nice, post, today, useGet } from '../api';
+import { Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
+import { STATES } from '@bahi/shared';
+
+const fyStart = (d: string, m: number) => `${Number(d.slice(5, 7)) >= m ? d.slice(0, 4) : Number(d.slice(0, 4)) - 1}-${String(m).padStart(2, '0')}-01`;
+export const useFyStart = () => { const { company } = useApp(); return fyStart(today(), company.fyStartMonth); };
+const stateOpts = (): [string, string][] => [['', 'Not set'], ...Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1]))];
+
+export function Ledgers() {
+  const { ledgers, groups, groupOf, can, go, reloadMasters } = useApp();
+  const [q, setQ] = useState(''), [gid, setGid] = useState(''), [add, setAdd] = useState(false);
+  const usedGroups = useMemo(() => groups.filter((g) => ledgers.some((l) => l.groupId === g.id)), [groups, ledgers]);
+  const rows = ledgers.filter((l) => l.active && (!q || l.name.toLowerCase().includes(q.toLowerCase())) && (!gid || l.groupId === gid));
+  return (
+    <Page title="Ledgers" actions={can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New ledger</button>}>
+      <div className="grid" style={{ maxWidth: 640 }}><Text label="Search" type="search" value={q} set={setQ} /><Select label="Group" value={gid} set={setGid} options={[['', 'All groups'], ...usedGroups.map((g): [string, string] => [g.id, g.name])]} /></div>
+      <div className="tw">{rows.length ? <table><thead><tr><th>Ledger</th><th className="opt">Group</th><th className="opt">GSTIN</th><th className="num">Balance today</th></tr></thead>
+        <tbody>{rows.map((l) => <tr key={l.id} className="go" onClick={() => go('/ledgers/' + l.id)}><td><a href={'#/ledgers/' + l.id} onClick={(e) => e.stopPropagation()}>{l.name}</a></td><td className="opt">{groupOf(l)?.name}</td><td className="opt">{l.gstin}</td><td className="num">{drcr(l.balance)}</td></tr>)}</tbody></table> : <Empty text="No ledger matches." />}</div>
+      {add && <NewLedger onClose={() => setAdd(false)} onDone={() => { reloadMasters(); setAdd(false); }} />}
+    </Page>
+  );
+}
+
+export function NewLedger({ name = '', group, onClose, onDone }: { name?: string; group?: string; onClose: () => void; onDone: (l: any) => void }) {
+  const { base, groups } = useApp();
+  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', days: '', opening: '', side: 'dr', last4: '' });
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const g = groups.find((x) => x.id === f.groupId);
+  const party = g?.behavesAs === 'sundry_debtor' || g?.behavesAs === 'sundry_creditor', canOpen = g && (g.nature === 'asset' || g.nature === 'liability');
+  const up = (p: Partial<typeof f>) => set({ ...f, ...p });
+  const e = (k: string) => (err?.field === k ? err.message : undefined);
+  const save = async (ev?: FormEvent) => {
+    ev?.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      onDone(await post(`${base}/ledgers`, {
+        name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
+        ...(g?.behavesAs === 'bank' && f.last4 ? { bankAccountNoLast4: f.last4 } : {}), ...(canOpen && f.opening ? (f.side === 'dr' ? { openingDr: f.opening } : { openingCr: f.opening }) : {}),
+      }));
+    } catch (x) { setErr(x as ApiError); setBusy(false); }
+  };
+  return (
+    <Dialog title="New ledger" onClose={onClose}>
+      <form style={{ display: 'grid', gap: 16 }} onSubmit={save} onKeyDown={entryKeys(save)} noValidate>
+        {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
+        <Text label="Name" value={f.name} set={(v) => up({ name: v })} error={e('name')} autoFocus />
+        <Select label="Group" value={f.groupId} set={(v) => up({ groupId: v })} options={groups.map((x): [string, string] => [x.id, x.name])} />
+        {party && <div className="grid"><Text label="GSTIN" value={f.gstin} set={(v) => up({ gstin: v.toUpperCase() })} error={e('gstin')} maxLength={15} hint="Leave empty if unregistered." />
+          <Select label="State" value={f.state || f.gstin.slice(0, 2)} set={(v) => up({ state: v })} options={stateOpts()} /><Text label="Credit days" inputMode="numeric" value={f.days} set={(v) => up({ days: v.replace(/\D/g, '') })} error={e('defaultCreditDays')} /></div>}
+        {g?.behavesAs === 'bank' && <Text label="Last 4 digits of account number" inputMode="numeric" maxLength={4} value={f.last4} set={(v) => up({ last4: v.replace(/\D/g, '') })} error={e('bankAccountNoLast4')} />}
+        {canOpen && <div className="grid"><Text label="Opening balance" inputMode="decimal" value={f.opening} set={(v) => up({ opening: v })} error={e('openingDr') ?? e('openingCr')} /><Select label="Side" value={f.side} set={(v) => up({ side: v })} options={[['dr', g?.nature === 'asset' ? 'Debit (they owe us, or we have it)' : 'Debit'], ['cr', g?.nature === 'liability' ? 'Credit (we owe it)' : 'Credit']]} /></div>}
+        <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save ledger</button></div>
+      </form>
+    </Dialog>
+  );
+}
+
+export function Statement({ id }: { id: string }) {
+  const { base, ledgers, groupOf, go } = useApp();
+  const [from, setFrom] = useState(useFyStart()), [to, setTo] = useState(today());
+  const l = ledgers.find((x) => x.id === id);
+  const q = useGet<any>(from && to && from <= to ? `${base}/ledgers/${id}/statement?from=${from}&to=${to}` : null);
+  if (!l) return <Msg kind="bad">This ledger doesn't exist in this company.</Msg>;
+  return (
+    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<button className="btn" onClick={() => print()}>Print</button>}>
+      <div className="grid" style={{ maxWidth: 460 }}><Text label="From" type="date" value={from} set={setFrom} /><Text label="To" type="date" value={to} set={setTo} error={from > to ? 'To must be after From.' : undefined} /></div>
+      <div className="sched"><Load q={q}>{(x) => <div className="tw"><table>
+        <thead><tr><th>Date</th><th>Particulars</th><th>Voucher</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
+        <tbody><tr><td>{nice(from)}</td><td>Opening balance</td><td /><td /><td /><td className="num">{drcr(x.opening)}</td></tr>
+          {x.rows.map((r: any, i: number) => <tr key={i} className="go" onClick={() => go('/vouchers/' + r.voucherId)}><td style={{ whiteSpace: 'nowrap' }}>{nice(r.date)}</td><td>{r.particulars}</td><td style={{ whiteSpace: 'nowrap' }}><a href={'#/vouchers/' + r.voucherId} onClick={(e) => e.stopPropagation()}>{r.typeName} {r.number}</a></td><td className="num">{fig(r.dr)}</td><td className="num">{fig(r.cr)}</td><td className="num">{drcr(r.running)}</td></tr>)}</tbody>
+        <tfoot><tr><td colSpan={5}>Closing balance</td><td className="num"><span>{drcr(x.closing)}</span></td></tr></tfoot></table></div>}</Load></div>
+    </Page>
+  );
+}
+
+// ---------- stock ----------
+export function Items() {
+  const { base, items, can, reloadMasters } = useApp();
+  const [asOf, setAsOf] = useState(today()), [add, setAdd] = useState(false);
+  const q = useGet<any>(can('report.view') && asOf ? `${base}/reports/stock?asOf=${asOf}` : null);
+  return (
+    <Page title="Stock" lead="Quantity and value at cost. The total is the closing stock in your Balance Sheet."
+      actions={<>{can('voucher.create') && <a className="btn" href="#/stock/journal">Make or adjust stock</a>}{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New item</button>}</>}>
+      <div style={{ maxWidth: 220 }}><Text label="As at" type="date" value={asOf} set={setAsOf} /></div>
+      <div className="sched"><Load q={q}>{(x) => x.rows.length || items.length ? <div className="tw"><table>
+        <thead><tr><th>Item</th><th className="opt">HSN</th><th className="num opt">GST %</th><th className="opt">Valued by</th><th className="num">Quantity</th><th className="num opt">Cost rate</th><th className="num">Value</th></tr></thead>
+        <tbody>{items.map((i) => { const r = x.rows.find((y: any) => y.itemId === i.id); return <tr key={i.id}><td>{i.name}</td><td className="opt">{i.hsn}</td><td className="num opt">{qty(i.gstRate)}</td><td className="opt">{i.kind === 'service' ? 'Service' : i.valuation === 'fifo' ? 'First in, first out' : 'Average'}</td><td className="num">{r ? `${qty(r.qty)} ${i.unit}` : ''}</td><td className="num opt">{r && Number(r.qty) ? rate(r.rate) : ''}</td><td className="num">{fig(r?.value)}</td></tr>; })}</tbody>
+        <tfoot><tr><td>Closing stock</td><td className="opt" colSpan={4} /><td /><td className="num"><span>{inr(x.total)}</span></td></tr></tfoot></table></div> : <Empty text="Add the goods and services you buy and sell.">{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}>New item</button>}</Empty>}</Load></div>
+      {add && <NewItem onClose={() => setAdd(false)} onDone={() => { reloadMasters(); q.reload(); setAdd(false); }} />}
+    </Page>
+  );
+}
+
+export function NewItem({ name = '', onClose, onDone, onDescribe }: { name?: string; onClose: () => void; onDone: (i: any) => void; onDescribe?: () => void }) {
+  const { base } = useApp();
+  const [f, set] = useState({ name, kind: 'goods', unit: 'pcs', hsn: '', gstRate: '18', cessRate: '', valuation: 'average', openingQty: '', openingValue: '' });
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const up = (p: Partial<typeof f>) => set({ ...f, ...p });
+  const e = (k: string) => (err?.field === k ? err.message : undefined);
+  const goods = f.kind === 'goods';
+  const save = async (ev?: FormEvent) => {
+    ev?.preventDefault();
+    setBusy(true); setErr(null);
+    try { onDone(await post(`${base}/items`, { ...f, ...(goods ? {} : { openingQty: '', openingValue: '' }) })); } catch (x) { setErr(x as ApiError); setBusy(false); }
+  };
+  return (
+    <Dialog title="New item" onClose={onClose}>
+      <form style={{ display: 'grid', gap: 16 }} onSubmit={save} onKeyDown={entryKeys(save)} noValidate>
+        {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
+        <Text label="Name" value={f.name} set={(v) => up({ name: v })} error={e('name')} autoFocus />
+        <div className="grid"><Select label="Kind" value={f.kind} set={(v) => up({ kind: v })} options={[['goods', 'Goods (stock is counted)'], ['service', 'Service']]} /><Text label="Unit" value={f.unit} set={(v) => up({ unit: v })} error={e('unit')} maxLength={12} hint="pcs, kg, g, hour" />
+          <Text label={goods ? 'HSN' : 'SAC'} inputMode="numeric" value={f.hsn} set={(v) => up({ hsn: v })} error={e('hsn')} maxLength={8} /><Text label="GST %" inputMode="decimal" value={f.gstRate} set={(v) => up({ gstRate: v })} error={e('gstRate')} />
+          {goods && <><Select label="Cost by" value={f.valuation} set={(v) => up({ valuation: v })} options={[['average', 'Average cost'], ['fifo', 'First in, first out']]} /><Text label="Opening quantity" inputMode="decimal" value={f.openingQty} set={(v) => up({ openingQty: v })} error={e('openingQty')} /><Text label="Opening value" inputMode="decimal" value={f.openingValue} set={(v) => up({ openingValue: v })} error={e('openingValue')} /></>}</div>
+        <div className="row" style={{ justifyContent: 'flex-end' }}>{onDescribe && <button type="button" className="btn" onClick={onDescribe}>Use as description only</button>}<button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save item</button></div>
+      </form>
+    </Dialog>
+  );
+}
+
+export function StockJournal() {
+  const { base, items, go } = useApp();
+  const opts = useMemo(() => items.filter((i) => i.active && i.kind === 'goods').map((i) => ({ id: i.id, label: i.name, note: i.unit })), [items]);
+  const b = () => ({ itemId: '', qty: '' });
+  const [date, setDate] = useState(today()), [narration, setN] = useState(''), [cost, setCost] = useState('');
+  const [used, setUsed] = useState([b()]), [made, setMade] = useState([b()]);
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const key = useRef(crypto.randomUUID());
+  const clean = (xs: typeof used) => xs.filter((x) => x.itemId && x.qty);
+  const ok = clean(used).length + clean(made).length > 0;
+  const save = async () => {
+    if (!ok || busy) return;
+    setBusy(true); setErr(null);
+    try { await post(`${base}/stock-journals`, { date, narration: narration || undefined, consume: clean(used), produce: clean(made), addCost: clean(made).length ? cost || undefined : undefined }, key.current); go('/stock'); } catch (x) { setErr(x as ApiError); setBusy(false); }
+  };
+  const table = (title: string, xs: typeof used, set: (v: typeof used) => void) => (
+    <div className="sched"><div className="sched-h"><h2>{title}</h2></div><table className="lines"><thead><tr><th>Item</th><th className="num" style={{ width: '30%' }}>Quantity</th><th><span className="sr">Remove</span></th></tr></thead>
+      <tbody>{xs.map((x, i) => <tr key={i}><td className="wide" data-l="Item"><Combo label={`${title}, item ${i + 1}`} value={x.itemId} options={opts} onPick={(v) => set(xs.map((y, j) => (j === i ? { ...y, itemId: v } : y)))} /></td>
+        <td data-l="Quantity"><input className="in num" inputMode="decimal" aria-label={`${title}, quantity ${i + 1}`} placeholder={items.find((y) => y.id === x.itemId)?.unit} value={x.qty} onChange={(e) => set(xs.map((y, j) => (j === i ? { ...y, qty: e.target.value } : y)))} /></td>
+        <td><button type="button" className="btn plain icon" disabled={xs.length === 1} aria-label={`Remove ${i + 1}`} onClick={() => set(xs.filter((_, j) => j !== i))}><Trash2 size={17} /></button></td></tr>)}</tbody></table>
+      <div className="bar"><button type="button" className="btn" onClick={() => set([...xs, b()])}><Plus size={17} aria-hidden /> Add item</button></div></div>
+  );
+  return (
+    <Page title="Make or adjust stock" lead="What goes out on the left, what comes in on the right. The items made take the cost of what was used, plus any extra cost. Leave the right side empty to write off a loss.">
+      {err && <Msg kind="bad">{err.message}</Msg>}
+      <form onKeyDown={entryKeys(save)} onSubmit={(e) => { e.preventDefault(); save(); }} style={{ display: 'grid', gap: 16 }}>
+        <div className="panel"><div className="grid"><Text label="Date" type="date" value={date} set={setDate} /><Text label="Extra cost to add" inputMode="decimal" value={cost} set={setCost} hint="Job work or wages already booked as expense." /><Text label="Narration" value={narration} set={setN} maxLength={1000} /></div></div>
+        <div className="halves">{table('Used', used, setUsed)}{table('Made', made, setMade)}</div>
+        <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn pri" data-next disabled={!ok || busy}>Save</button></div>
+      </form>
+    </Page>
+  );
+}
+export { get };

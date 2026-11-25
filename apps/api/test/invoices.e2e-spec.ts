@@ -181,6 +181,11 @@ describe('GST rules', () => {
     expect(g.ledgers.output).toMatchObject({ cgst: '9.00', sgst: '9.00', igst: '0.00' });
     expect(g.sections).toEqual([expect.objectContaining({ section: 'outward', taxable: '100.00', cgst: '9.00' })]);
   });
+  it('a GSTIN is unique in a company, but never blocks another customer', async () => {
+    expect((await c.send('/gst-registrations', { gstin: c.regGstin })).body.error.code).toBe('DUPLICATE_GSTIN');
+    const other = await buildGstCo(app);
+    expect((await other.send('/gst-registrations', { gstin: c.regGstin })).status).toBe(201);
+  });
   it('checks still pass', () => c.all('2027-03-31'));
 });
 
@@ -281,6 +286,15 @@ describe('returns, stock and cancelling', () => {
     expect((await http(app).get(`${other.base}/invoices/${inv}`).set(other.auth)).status).toBe(404);
     expect((await http(app).get(`${c.base}/items`).set(other.auth)).status).toBe(404);
     expect((await other.get('/items'))).toEqual([]);
+  });
+  it('dashboard: what is due within a week, less what is already paid on it', async () => {
+    const o = await buildGstCo(app);
+    const bill = (no: string, dueDate: string, amount: string) => o.ok('/invoices', { type: 'purchase', date: '2026-05-01', partyLedgerId: o.L.supplier, gstRegistrationId: o.reg, supplierInvoiceNo: no, dueDate, lines: [line(o.L.rent, { amount, gstRate: '0' })] });
+    const a = await bill('D1', '2026-05-12', '1000.00');
+    await bill('D2', '2026-05-18', '50.50');
+    await bill('D3', '2026-05-19', '900.00');
+    await o.voucher('payment', '2026-05-02', [{ ledgerId: o.L.supplier, dr: '400.00', bills: [{ kind: 'agst_ref', billName: a.billName, amount: '400.00' }] }, { ledgerId: o.L.bank, cr: '400.00' }]);
+    expect(await o.get('/dashboard/payables?asOf=2026-05-11')).toMatchObject({ dueThisWeek: '650.50', total: '1550.50' });
   });
   it('checks still pass', () => c.all('2027-04-30'));
 });
