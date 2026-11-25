@@ -49,7 +49,7 @@ describe('companies', () => {
     expect(vts.find((v) => v.base_type === 'credit_note')).toMatchObject({ prefix: 'CN', numbering: 'auto' });
     const ledgers = await admin.selectFrom('ledgers').select(['name', 'is_system']).where('company_id', '=', id).orderBy('name').execute();
     expect(ledgers).toEqual([
-      { name: 'Cash', is_system: false }, { name: 'Profit & Loss A/c', is_system: true }, { name: 'Round Off', is_system: false },
+      { name: 'Cash', is_system: false }, { name: 'Profit & Loss A/c', is_system: true }, { name: 'Round Off', is_system: false }, { name: 'TDS Payable', is_system: false },
     ]);
     const me = await http(app).get('/api/v1/me').set(bearer(token));
     expect(me.body.data.companies).toMatchObject([{ id, name: 'Acme', role: 'owner' }]);

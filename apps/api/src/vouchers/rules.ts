@@ -22,7 +22,7 @@ const rule = (m: string) => new AppError('VOUCHER_TYPE_RULE', m, 400);
 
 export function checkTypeRule(baseType: string, behaves: (string | null)[]) {
   if (['sales', 'purchase', 'credit_note', 'debit_note'].includes(baseType)) {
-    throw new AppError('INVOICE_MODE_NOT_AVAILABLE', 'Sales, purchase and note vouchers arrive with GST support.', 400);
+    throw new AppError('INVOICE_MODE_NOT_AVAILABLE', 'Enter sales, purchases and notes as invoices.', 400);
   }
   const cb = behaves.map((b) => b === 'bank' || b === 'cash');
   if (baseType === 'contra' && !cb.every(Boolean)) {

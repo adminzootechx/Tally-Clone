@@ -11,12 +11,17 @@ import { MastersController } from './masters/masters.controller';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
+import { GstController } from './gst/gst.controller';
 import { HealthController } from './health.controller';
+import { InvoicesController } from './invoices/invoices.controller';
+import { InvoicesService } from './invoices/invoices.service';
+import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, StockController, InvoicesController, GstController],
   providers: [
+    InvoicesService,
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_FILTER, useClass: EnvelopeFilter },
     { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor },

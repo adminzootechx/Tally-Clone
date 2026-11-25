@@ -3,7 +3,7 @@ import { Transaction } from 'kysely';
 import type { DB } from '../db/database';
 
 type Nature = 'asset' | 'liability' | 'income' | 'expense';
-type Behaves = 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes';
+type Behaves = 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes' | 'stock';
 export interface SeedGroup { name: string; parent?: string; nature: Nature; affectsGrossProfit: boolean; behavesAs?: Behaves }
 
 const P = (name: string, nature: Nature, affectsGrossProfit = false): SeedGroup => ({ name, nature, affectsGrossProfit });
@@ -24,7 +24,7 @@ export const SEED_GROUPS: SeedGroup[] = [
   S('Duties & Taxes', 'Current Liabilities', 'liability', 'duties_taxes'),
   S('Provisions', 'Current Liabilities', 'liability'),
   S('Sundry Creditors', 'Current Liabilities', 'liability', 'sundry_creditor'),
-  S('Stock-in-Hand', 'Current Assets', 'asset'),
+  S('Stock-in-Hand', 'Current Assets', 'asset', 'stock'),
   S('Deposits (Asset)', 'Current Assets', 'asset'),
   S('Loans & Advances (Asset)', 'Current Assets', 'asset'),
   S('Sundry Debtors', 'Current Assets', 'asset', 'sundry_debtor'),
@@ -35,7 +35,8 @@ export const SEED_GROUPS: SeedGroup[] = [
 const SEED_LEDGERS = [
   { name: 'Cash', group: 'Cash-in-Hand' },
   { name: 'Profit & Loss A/c', group: 'Capital Account' },
-  { name: 'Round Off', group: 'Indirect Expenses' },
+  { name: 'Round Off', group: 'Indirect Expenses', role: 'round_off' as const },
+  { name: 'TDS Payable', group: 'Duties & Taxes', role: 'tds_payable' as const },
 ];
 
 const VOUCHER_TYPES = [
@@ -52,6 +53,7 @@ export async function seedChart(tx: Transaction<DB>, orgId: string, companyId: s
   }))).execute();
   await tx.insertInto('ledgers').values(SEED_LEDGERS.map((l) => ({
     org_id: orgId, company_id: companyId, name: l.name, group_id: ids.get(l.group)!, is_system: l.name === 'Profit & Loss A/c',
+    role: 'role' in l ? l.role : null,
   }))).execute();
   await tx.insertInto('voucher_types').values(VOUCHER_TYPES.map(([base_type, name, prefix]) => ({
     org_id: orgId, company_id: companyId, base_type, name, prefix, numbering: 'auto' as const,

@@ -8,6 +8,7 @@ import { withOrgTx } from '../db/tx';
 import { ledgerBalances } from '../reports/balances';
 import { outstanding } from '../reports/outstanding.service';
 import { incomeExpense } from '../reports/statements.service';
+import { stockTotals } from '../stock/stock.service';
 
 @Controller('companies/:companyId/dashboard')
 export class DashboardController {
@@ -78,7 +79,12 @@ export class DashboardController {
         months.push({ month: m, income: toMoneyString(x.income), expense: toMoneyString(x.expense) });
       }
       const t = await incomeExpense(tx, ctx.companyId!, fy.start, d);
-      return { months, income: toMoneyString(t.income), expense: toMoneyString(t.expense), netProfit: toMoneyString(t.income.minus(t.expense)) };
+      const s = await stockTotals(tx, ctx.companyId!, [addDays(fy.start, -1), d]);
+      const stockChange = s.at[1].minus(s.at[0]);
+      return {
+        months, income: toMoneyString(t.income), expense: toMoneyString(t.expense), stockChange: toMoneyString(stockChange),
+        netProfit: toMoneyString(t.income.minus(t.expense).plus(stockChange)),
+      };
     });
   }
 

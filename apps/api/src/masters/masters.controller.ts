@@ -8,6 +8,7 @@ import { asOfOf, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { isValidGstin } from './gstin';
+import { ledgerBalances } from '../reports/balances';
 import { ledgerBalance } from './ledgers.service';
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
@@ -31,7 +32,7 @@ const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
 const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
-  'bank_account_no_last4 as bankAccountNoLast4', 'active', 'is_system as isSystem',
+  'bank_account_no_last4 as bankAccountNoLast4', 'active', 'is_system as isSystem', 'role',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -48,7 +49,7 @@ export class MastersController {
       GCOLS(tx).where('company_id', '=', ctx.companyId!).orderBy('name').execute());
   }
 
-  @Post('groups') @Requires('company.manage')
+  @Post('groups') @Requires('masters.manage')
   createGroup(@Ctx() ctx: RequestCtx, @Body() b: any) {
     const name = str(b, 'name');
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
@@ -63,7 +64,7 @@ export class MastersController {
     });
   }
 
-  @Patch('groups/:id') @Requires('company.manage')
+  @Patch('groups/:id') @Requires('masters.manage')
   patchGroup(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
     if (!UUID.test(id)) throw notFound();
     const name = b?.name === undefined ? undefined : str(b, 'name');
@@ -103,7 +104,7 @@ export class MastersController {
     });
   }
 
-  @Delete('groups/:id') @Requires('company.manage')
+  @Delete('groups/:id') @Requires('masters.manage')
   deleteGroup(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
     if (!UUID.test(id)) throw notFound();
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
@@ -128,7 +129,23 @@ export class MastersController {
     return p;
   }
 
+  @Get('voucher-types')
+  voucherTypes(@Ctx() ctx: RequestCtx) {
+    return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('voucher_types')
+      .select(['id', 'base_type as baseType', 'name', 'prefix', 'numbering', 'gst_registration_id as gstRegistrationId'])
+      .where('company_id', '=', ctx.companyId!).orderBy('name').execute());
+  }
+
   // ---------- ledgers ----------
+  @Get('ledgers')
+  listLedgers(@Ctx() ctx: RequestCtx) {
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const rows = await LCOLS(tx).where('company_id', '=', ctx.companyId!).orderBy('name').execute();
+      const bal = await ledgerBalances(tx, ctx.companyId!, { to: todayIST() });
+      return rows.map((r) => ({ ...r, balance: splitDrCr(toMoneyString(bal.get(r.id)!)) }));
+    });
+  }
+
   // Declared before ledgers/:id so "search" is not read as an id.
   @Get('ledgers/search')
   search(@Ctx() ctx: RequestCtx, @Query('q') qRaw: unknown = '', @Query('limit') limit?: string, @Query('context') context = 'any') {
@@ -162,7 +179,7 @@ export class MastersController {
     });
   }
 
-  @Post('ledgers') @Requires('company.manage')
+  @Post('ledgers') @Requires('masters.manage')
   createLedger(@Ctx() ctx: RequestCtx, @Body() b: any) {
     const name = str(b, 'name');
     const f = fields(b);
@@ -182,7 +199,7 @@ export class MastersController {
     });
   }
 
-  @Patch('ledgers/:id') @Requires('company.manage')
+  @Patch('ledgers/:id') @Requires('masters.manage')
   patchLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
     if (!UUID.test(id)) throw notFound();
     const name = b?.name === undefined ? undefined : str(b, 'name');
@@ -194,8 +211,12 @@ export class MastersController {
       if (before.isSystem && b?.groupId !== undefined && b.groupId !== before.groupId) {
         throw new AppError('SYSTEM_LEDGER_GROUP', "Built-in ledgers can't be moved to another group.", 409, 'groupId');
       }
-      if (before.isSystem && b?.active === false) {
+      if ((before.isSystem || before.role) && b?.active === false) {
         throw new AppError('SYSTEM_LEDGER_INACTIVE', "Built-in ledgers can't be made inactive.", 409, 'active');
+      }
+      if (b?.active === false) {
+        const tax = await tx.selectFrom('gst_tax_ledgers').select('ledger_id').where('ledger_id', '=', id).executeTakeFirst();
+        if (tax) throw new AppError('SYSTEM_LEDGER_INACTIVE', "GST ledgers can't be made inactive.", 409, 'active');
       }
       const group = await this.groupOf(tx, ctx, b?.groupId ?? before.groupId);
       const opening = f.opening ?? before.openingAmount;
@@ -217,18 +238,20 @@ export class MastersController {
     });
   }
 
-  @Delete('ledgers/:id') @Requires('company.manage')
+  @Delete('ledgers/:id') @Requires('masters.manage')
   deleteLedger(@Ctx() ctx: RequestCtx, @Param('id') id: string) {
     if (!UUID.test(id)) throw notFound();
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const before = await LCOLS(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!before) throw notFound();
-      if (before.isSystem) throw new AppError('SYSTEM_LEDGER', "Built-in ledgers can't be deleted.", 409);
+      if (before.isSystem || before.role) throw new AppError('SYSTEM_LEDGER', "Built-in ledgers can't be deleted.", 409);
       // Unused ledgers are removed outright (frees the name); anything referenced must be made inactive instead.
       const used = await sql<{ x: number }>`
         select 1 as x where exists (select 1 from voucher_entries where ledger_id = ${id})
           or exists (select 1 from vouchers where party_ledger_id = ${id})
-          or exists (select 1 from bill_allocations where party_ledger_id = ${id})`.execute(tx);
+          or exists (select 1 from bill_allocations where party_ledger_id = ${id})
+          or exists (select 1 from gst_tax_ledgers where ledger_id = ${id})
+          or exists (select 1 from invoice_lines where ledger_id = ${id})`.execute(tx);
       if (used.rows.length) throw new AppError('LEDGER_IN_USE', 'This ledger has vouchers. Mark it inactive instead.', 409);
       await tx.deleteFrom('ledgers').where('id', '=', id).execute();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'delete', before });

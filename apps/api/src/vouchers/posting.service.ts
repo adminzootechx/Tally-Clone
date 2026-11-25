@@ -8,26 +8,74 @@ import { AppError } from '../common/app-error';
 import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { BillOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { BillIn, BillOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
 import { checkDate, checkTypeRule, inr, mapDbError } from './rules';
 import { nextNumber } from './numbering';
 
 type Tx = Transaction<DB>;
-type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number };
+export type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number };
 type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string };
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
 const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
 
+/** What a module hands over to be posted. Amounts are signed (Dr +, Cr -); bills follow the same rules as typed vouchers. */
+export interface Draft {
+  typeId: string; date: string; narration?: string; partyLedgerId?: string; gstRegistrationId?: string; placeOfSupply?: string;
+  mode: 'accounting' | 'invoice'; idempotencyKey: string;
+  /** Called with the voucher number and year once known, so a bill can be named after them. */
+  lines: (number: string, fy: string) => { ledgerId: string; signed: string; narration?: string; bills?: BillIn[] }[];
+}
+
 const VROW = (tx: Tx) => tx.selectFrom('vouchers').select([
-  'id', 'voucher_type_id', 'number', 'fy', 'narration', 'party_ledger_id', 'status', 'source', 'version',
+  'id', 'voucher_type_id', 'number', 'fy', 'narration', 'party_ledger_id', 'status', 'source', 'version', 'mode',
   'created_by_user_id', ymd('date').as('date'),
 ]);
 type VRow = Awaited<ReturnType<ReturnType<typeof VROW>['executeTakeFirstOrThrow']>>;
 
 @Injectable()
 export class PostingService {
+  /** Higher modules register checks that run inside the cancel transaction, after the status changes. */
+  readonly onCancel: ((tx: Tx, ctx: RequestCtx, voucherId: string) => Promise<void>)[] = [];
+
   constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
+
+  // ---------- for other modules ----------
+  /** The only way another module writes to the ledger. Runs inside the caller's transaction; call lockCompany first. */
+  async postDraft(tx: Tx, ctx: RequestCtx, co: Company, d: Draft) {
+    const companyId = ctx.companyId!;
+    checkDate(d.date, co);
+    const fy = fyOf(d.date, co.fyStartMonth).label;
+    const type = await tx.selectFrom('voucher_types').select(['id', 'name', 'prefix'])
+      .where('id', '=', d.typeId).where('company_id', '=', companyId).executeTakeFirstOrThrow();
+    const number = await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: type.id, fy, prefix: type.prefix });
+    const lines: ParsedLine[] = d.lines(number, fy).filter((l) => !parseMoney(l.signed).isZero());
+    const infos = await tx.selectFrom('ledgers').select(['id', 'billwise', 'default_credit_days'])
+      .where('company_id', '=', companyId).where('id', 'in', lines.map((l) => l.ledgerId)).execute();
+    const byId = new Map(infos.map((l) => [l.id, l]));
+    const allocs: Alloc[][] = [], settled = new Map<string, ReturnType<typeof parseMoney>>();
+    for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, d.date, lines[i], i, byId.get(lines[i].ledgerId)!, settled));
+    const { id } = await tx.insertInto('vouchers').values({
+      org_id: ctx.orgId, company_id: companyId, voucher_type_id: type.id, number, fy, date: d.date, narration: d.narration ?? null,
+      party_ledger_id: d.partyLedgerId ?? null, gst_registration_id: d.gstRegistrationId ?? null, place_of_supply: d.placeOfSupply ?? null,
+      mode: d.mode, source: 'ui', idempotency_key: d.idempotencyKey, created_by_user_id: ctx.userId,
+    }).returning('id').executeTakeFirstOrThrow();
+    await this.insertLines(tx, ctx, id, d.date, allocs, lines);
+    const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
+    await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'create', after: voucher });
+    return voucher;
+  }
+
+  /** Pending amount of a bill: Dr positive. */
+  async billPending(tx: Tx, companyId: string, partyLedgerId: string, billName: string, excludeId?: string) {
+    const { open } = await tx.selectFrom('bill_allocations as ba')
+      .innerJoin('voucher_entries as e', 'e.id', 'ba.entry_id').innerJoin('vouchers as v', 'v.id', 'e.voucher_id')
+      .select(sql<string>`coalesce(sum(ba.amount), 0)`.as('open'))
+      .where('ba.company_id', '=', companyId).where('ba.party_ledger_id', '=', partyLedgerId)
+      .where('ba.bill_name', '=', billName).where('v.status', '=', 'active')
+      .$if(!!excludeId, (q) => q.where('v.id', '<>', excludeId!)).executeTakeFirstOrThrow();
+    return parseMoney(String(open));
+  }
 
   // ---------- create ----------
   async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
@@ -83,6 +131,7 @@ export class PostingService {
         if (!old) throw notFound();
         if (!perms.includes('voucher.alter_any') && old.created_by_user_id !== ctx.userId) throw this.forbidden();
         this.checkEditable(old);
+        if (old.mode === 'invoice') throw new AppError('INVOICE_READONLY', 'Cancel this invoice and enter it again.', 409);
         if (old.version !== version) this.conflict();
         if (input.voucherTypeId !== old.voucher_type_id) {
           throw new AppError('VOUCHER_TYPE_CHANGE', "A voucher's type can't be changed.", 400, 'voucherTypeId');
@@ -122,6 +171,7 @@ export class PostingService {
       const before = await this.render(tx, ctx, old);
       await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })
         .where('id', '=', id).execute();
+      for (const check of this.onCancel) await check(tx, ctx, id);
       const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
       return after;
@@ -199,7 +249,7 @@ export class PostingService {
   }
 
   /** Locks the company row (serialises posting) and returns its date rules. */
-  private async lockCompany(tx: Tx, ctx: RequestCtx): Promise<Company> {
+  async lockCompany(tx: Tx, ctx: RequestCtx): Promise<Company> {
     const c = await tx.selectFrom('companies')
       .select([ymd('books_from').as('booksFrom'), ymd('locked_until').as('lockedUntil'), 'fy_start_month as fyStartMonth'])
       .where('id', '=', ctx.companyId!).forNoKeyUpdate().executeTakeFirstOrThrow();
@@ -264,13 +314,7 @@ export class PostingService {
       }
       if (!b.billName) throw new AppError('BILL_NAME_REQUIRED', 'Enter a bill name.', 400, bf);
       if (b.kind === 'agst_ref') {
-        const { open } = await tx.selectFrom('bill_allocations as ba')
-          .innerJoin('voucher_entries as e', 'e.id', 'ba.entry_id').innerJoin('vouchers as v', 'v.id', 'e.voucher_id')
-          .select(sql<string>`coalesce(sum(ba.amount), 0)`.as('open'))
-          .where('ba.company_id', '=', companyId).where('ba.party_ledger_id', '=', l.ledgerId)
-          .where('ba.bill_name', '=', b.billName).where('v.status', '=', 'active')
-          .$if(!!excludeId, (q) => q.where('v.id', '<>', excludeId!)).executeTakeFirstOrThrow();
-        const bal = parseMoney(String(open));
+        const bal = await this.billPending(tx, companyId, l.ledgerId, b.billName, excludeId);
         if (bal.isZero()) throw new AppError('BILL_NOT_FOUND', `No open bill ${b.billName} for this party.`, 400, bf);
         // Must settle the bill: opposite sign, and cumulative (within this voucher) not above what is pending.
         const k = `${l.ledgerId}|${b.billName}`;

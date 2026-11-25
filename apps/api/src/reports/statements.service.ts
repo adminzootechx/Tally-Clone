@@ -4,10 +4,11 @@ import { sql, Transaction } from 'kysely';
 import { AppError } from '../common/app-error';
 import { addDays } from '../common/validate';
 import type { DB } from '../db/database';
+import { stockTotals } from '../stock/stock.service';
 import { ledgerBalances } from './balances';
 
 type Tx = Transaction<DB>;
-type G = { id: string; name: string; parent_id: string | null; nature: 'asset' | 'liability' | 'income' | 'expense'; affects_gross_profit: boolean };
+type G = { id: string; name: string; parent_id: string | null; nature: 'asset' | 'liability' | 'income' | 'expense'; affects_gross_profit: boolean; behaves_as: string | null };
 type L = { id: string; name: string; group_id: string; opening_amount: string; is_system: boolean };
 const ZERO = () => parseMoney('0.00');
 const money = (d: Decimal) => toMoneyString(d);
@@ -15,7 +16,7 @@ const sum = (xs: Decimal[]) => xs.reduce((a, b) => a.plus(b), ZERO());
 
 /** Chart of accounts of a company as a tree; group rollups are done here in Decimal. */
 async function chart(tx: Tx, companyId: string) {
-  const groups = await tx.selectFrom('groups').select(['id', 'name', 'parent_id', 'nature', 'affects_gross_profit'])
+  const groups = await tx.selectFrom('groups').select(['id', 'name', 'parent_id', 'nature', 'affects_gross_profit', 'behaves_as'])
     .where('company_id', '=', companyId).orderBy('name').execute() as G[];
   const ledgers = await tx.selectFrom('ledgers').select(['id', 'name', 'group_id', 'opening_amount', 'is_system'])
     .where('company_id', '=', companyId).orderBy('name').execute() as L[];
@@ -59,9 +60,18 @@ function rows<T>(c: Chart, roots: G[], bal: Map<string, Decimal>, fmt: (d: Decim
   return out;
 }
 
+/** Shows stock as a line under Stock-in-Hand. It is not a ledger: the value comes from the stock ledger. */
+const STOCK = 'stock';
+function addStockLine(c: Chart, bal: Map<string, Decimal>, name: string, value: Decimal) {
+  if (value.isZero()) return;
+  const g = c.groups.find((x) => x.behaves_as === 'stock')!;
+  c.own.set(g.id, [{ id: STOCK, name, group_id: g.id, opening_amount: '0.00', is_system: false }, ...(c.own.get(g.id) ?? [])]);
+  bal.set(STOCK, value);
+}
+
 /**
  * Trial-balance balances as at asOf (signed, Dr +): asset/liability ledgers cumulative, income/expense ledgers for the FY of asOf,
- * and the profit of earlier FYs folded into the Profit & Loss A/c ledger.
+ * and the profit of earlier FYs folded into the Profit & Loss A/c ledger. Earlier profit includes the change in stock up to the FY start.
  */
 async function tbBalances(tx: Tx, companyId: string, asOf: string, c: Chart) {
   const fy = fyOf(asOf, c.fyMonth);
@@ -75,16 +85,19 @@ async function tbBalances(tx: Tx, companyId: string, asOf: string, c: Chart) {
     if (isIE(l.id)) { bal.set(l.id, fyMov.get(l.id) ?? ZERO()); priorSum = priorSum.plus(prior.get(l.id) ?? ZERO()); }
     else bal.set(l.id, cum.get(l.id) ?? ZERO());
   }
-  if (c.plId) bal.set(c.plId, bal.get(c.plId)!.plus(priorSum));
-  return { bal, fyMov, priorSum, isIE };
+  const s = await stockTotals(tx, companyId, [addDays(fy.start, -1), asOf]);
+  const stock = { opening: s.opening, fyStart: s.at[0], asOf: s.at[1] };
+  if (c.plId) bal.set(c.plId, bal.get(c.plId)!.plus(priorSum).minus(stock.fyStart.minus(stock.opening)));
+  return { bal, fyMov, priorSum, isIE, stock };
 }
 
-const openingDiff = (c: Chart) => sum(c.ledgers.map((l) => parseMoney(l.opening_amount))).neg(); // Dr +
+const openingDiff = (c: Chart, openingStock: Decimal) => sum(c.ledgers.map((l) => parseMoney(l.opening_amount))).plus(openingStock).neg(); // Dr +
 
 export async function trialBalance(tx: Tx, companyId: string, asOf: string) {
   const c = await chart(tx, companyId);
-  const { bal } = await tbBalances(tx, companyId, asOf, c);
-  const od = openingDiff(c);
+  const { bal, stock } = await tbBalances(tx, companyId, asOf, c);
+  addStockLine(c, bal, 'Opening Stock', stock.fyStart);
+  const od = openingDiff(c, stock.opening);
   const vals = [...bal.values(), od];
   return {
     rows: rows(c, c.roots, bal, (d) => splitDrCr(money(d))),
@@ -113,9 +126,10 @@ export async function profitLoss(tx: Tx, companyId: string, from: string, to: st
   }));
   const tot = (xs: ReturnType<typeof side>) => sum(xs.map((x) => x.amount));
   const [ti, te, pi, pe] = [side('income', true), side('expense', true), side('income', false), side('expense', false)];
-  const grossProfit = tot(ti).minus(tot(te));
+  const s = await stockTotals(tx, companyId, [addDays(from, -1), to]);
+  const grossProfit = tot(ti).plus(s.at[1]).minus(tot(te)).minus(s.at[0]);
   return {
-    trading: { income: fmt(ti), expense: fmt(te), grossProfit: money(grossProfit) },
+    trading: { openingStock: money(s.at[0]), closingStock: money(s.at[1]), income: fmt(ti), expense: fmt(te), grossProfit: money(grossProfit) },
     pl: { income: fmt(pi), expense: fmt(pe) },
     netProfit: money(grossProfit.plus(tot(pi)).minus(tot(pe))),
   };
@@ -123,7 +137,8 @@ export async function profitLoss(tx: Tx, companyId: string, from: string, to: st
 
 export async function balanceSheet(tx: Tx, companyId: string, asOf: string) {
   const c = await chart(tx, companyId);
-  const { bal, fyMov, isIE } = await tbBalances(tx, companyId, asOf, c);
+  const { bal, fyMov, isIE, stock } = await tbBalances(tx, companyId, asOf, c);
+  addStockLine(c, bal, 'Closing Stock', stock.asOf);
   const side = (nature: 'asset' | 'liability', sign: 1 | -1) => {
     const roots = c.roots.filter((g) => g.nature === nature);
     const skip = nature === 'liability' ? c.plId : undefined;
@@ -135,9 +150,9 @@ export async function balanceSheet(tx: Tx, companyId: string, asOf: string) {
   const A = side('asset', 1), Li = side('liability', -1);
   // P&L A/c ledger's own balance (incl. earlier-FY profit) is "opening"; this FY's profit is "currentPeriod".
   const opening = c.plId ? bal.get(c.plId)!.neg() : ZERO();
-  const current = sum(c.ledgers.filter((l) => isIE(l.id)).map((l) => fyMov.get(l.id) ?? ZERO())).neg();
+  const current = sum(c.ledgers.filter((l) => isIE(l.id)).map((l) => fyMov.get(l.id) ?? ZERO())).neg().plus(stock.asOf.minus(stock.fyStart));
   const plTotal = opening.plus(current);
-  const od = openingDiff(c);
+  const od = openingDiff(c, stock.opening);
   let assets = A.total, liabilities = Li.total;
   if (plTotal.gte(0)) liabilities = liabilities.plus(plTotal); else assets = assets.plus(plTotal.neg());
   if (od.gte(0)) assets = assets.plus(od); else liabilities = liabilities.plus(od.neg());
@@ -210,7 +225,8 @@ export async function groupSummary(tx: Tx, companyId: string, groupId: string, a
   const c = await chart(tx, companyId);
   const g = c.groupOf.get(groupId);
   if (!g) return null;
-  const { bal } = await tbBalances(tx, companyId, asOf, c);
+  const { bal, stock } = await tbBalances(tx, companyId, asOf, c);
+  addStockLine(c, bal, 'Closing Stock', stock.asOf);
   const fmt = (d: Decimal) => splitDrCr(money(d));
   // Same convention as the balance sheet: the P&L A/c is shown there as its own line, not inside Capital Account.
   const skip = g.nature === 'liability' ? c.plId : undefined;
@@ -221,7 +237,7 @@ export async function groupSummary(tx: Tx, companyId: string, groupId: string, a
   };
 }
 
-/** Income and expense totals (side-positive) over [from, to]; netProfit of profitLoss() is income − expense of these. */
+/** Income and expense totals (side-positive) over [from, to]; netProfit of profitLoss() is income − expense + the change in stock. */
 export async function incomeExpense(tx: Tx, companyId: string, from: string, to: string) {
   const c = await chart(tx, companyId);
   const mov = await ledgerBalances(tx, companyId, { from, to });

@@ -28,14 +28,14 @@ type Nature = 'asset' | 'liability' | 'income' | 'expense';
 export interface GroupsTable {
   id: Id; org_id: string; company_id: string; name: string; parent_id: string | null; nature: Nature;
   affects_gross_profit: Generated<boolean>;
-  behaves_as: 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes' | null; is_system: Generated<boolean>;
+  behaves_as: 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes' | 'stock' | null; is_system: Generated<boolean>;
 }
 export interface LedgersTable {
   id: Id; org_id: string; company_id: string; group_id: string; name: string; alias: string | null; code: string | null;
   opening_amount: Generated<string>; billwise: Generated<boolean>; default_credit_days: number | null;
   credit_limit: string | null; cost_centre_applicable: Generated<boolean>; gstin: string | null;
   party_state_code: string | null; bank_account_no_last4: string | null; reconciled_upto: string | null;
-  active: Generated<boolean>; is_system: Generated<boolean>;
+  active: Generated<boolean>; is_system: Generated<boolean>; role: 'round_off' | 'tds_payable' | null;
 }
 export interface VoucherTypesTable {
   id: Id; org_id: string; company_id: string;
@@ -69,6 +69,40 @@ export interface EditLogTable {
   ip: string | null; at: Generated<Date>;
 }
 
+export interface GstTaxLedgersTable {
+  org_id: string; company_id: string; gst_registration_id: string;
+  kind: 'output' | 'input' | 'rcm'; head: 'igst' | 'cgst' | 'sgst' | 'cess'; ledger_id: string;
+}
+export interface ItemsTable {
+  id: Id; org_id: string; company_id: string; code: string | null; name: string; kind: Generated<'goods' | 'service'>; unit: string;
+  hsn: string | null; gst_rate: Generated<string>; cess_rate: Generated<string>; valuation: Generated<'average' | 'fifo'>;
+  opening_qty: Generated<string>; opening_value: Generated<string>; active: Generated<boolean>;
+}
+export type InvoiceKind = 'sales' | 'purchase' | 'credit_note' | 'debit_note';
+export interface InvoicesTable {
+  voucher_id: string; org_id: string; company_id: string; kind: InvoiceKind; gst_registration_id: string | null;
+  supplier_state: string | null; place_of_supply: string | null; inter_state: boolean; reverse_charge: boolean; party_gstin: string | null;
+  supplier_invoice_no: string | null; supplier_invoice_date: string | null; bill_name: string; against_voucher_id: string | null;
+  taxable: string; cgst: string; sgst: string; igst: string; cess: string; round_off: string; total: string;
+  tds_rate: string | null; tds_amount: Generated<string>;
+}
+export interface InvoiceLinesTable {
+  id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; item_id: string | null; ledger_id: string;
+  description: string | null; hsn: string | null; qty: string | null; unit: string | null; rate: string | null;
+  gross: string; discount: string; taxable: string; gst_rate: string; cess_rate: string;
+  cgst: string; sgst: string; igst: string; cess: string; itc_eligible: Generated<boolean>;
+}
+export interface StockDocsTable {
+  id: Id; org_id: string; company_id: string; kind: 'journal' | 'landed_cost'; number: string; fy: string; date: string;
+  narration: string | null; add_cost: Generated<string>; against_voucher_id: string | null; status: Generated<'active' | 'cancelled'>;
+  idempotency_key: string | null; created_by_user_id: string | null; created_at: Ts;
+}
+export interface StockMovesTable {
+  seq: Generated<string>; org_id: string; company_id: string; voucher_id: string | null; stock_doc_id: string | null; date: string;
+  item_id: string; kind: 'in' | 'out' | 'return' | 'cost' | 'consume' | 'produce'; qty: string; value: string | null;
+  share: string | null; of_voucher_id: string | null;
+}
+
 export interface DB {
   orgs: OrgsTable;
   users: UsersTable;
@@ -84,4 +118,10 @@ export interface DB {
   bill_allocations: BillAllocationsTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
+  gst_tax_ledgers: GstTaxLedgersTable;
+  items: ItemsTable;
+  invoices: InvoicesTable;
+  invoice_lines: InvoiceLinesTable;
+  stock_docs: StockDocsTable;
+  stock_moves: StockMovesTable;
 }

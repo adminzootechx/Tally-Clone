@@ -2,7 +2,7 @@ import { Transaction } from 'kysely';
 import type { RequestCtx } from '../auth/current';
 import type { DB } from '../db/database';
 
-export type EditEntity = 'voucher' | 'ledger' | 'group' | 'company' | 'membership';
+export type EditEntity = 'voucher' | 'ledger' | 'group' | 'company' | 'membership' | 'item' | 'gst_registration' | 'stock_doc';
 
 export async function recordEdit(
   tx: Transaction<DB>,

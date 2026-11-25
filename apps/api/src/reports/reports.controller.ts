@@ -5,6 +5,7 @@ import { AppError } from '../common/app-error';
 import { asOfOf, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
+import { health } from './health.service';
 import * as st from './statements.service';
 import { openBillsOfLedger, outstanding } from './outstanding.service';
 
@@ -71,6 +72,12 @@ export class ReportsController {
     const r = await withOrgTx(this.db, ctx.orgId, (tx) => st.ledgerStatement(tx, ctx.companyId!, id, f, t));
     if (!r) throw notFound();
     return r;
+  }
+
+  @Get('reports/health') @Requires('report.view')
+  health(@Ctx() ctx: RequestCtx, @Query('asOf') asOf?: string) {
+    const d = asOfOf(asOf);
+    return withOrgTx(this.db, ctx.orgId, (tx) => health(tx, ctx.companyId!, d));
   }
 
   @Get('reports/group-summary/:groupId') @Requires('report.view')

@@ -1,0 +1,379 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  CalcLineIn, computeInvoice, computeTds, fyOf, InvoiceCalc, MoneyError, parseMoney, parseQty, standardGstRates, toMoneyString,
+} from '@bahi/shared';
+import type Decimal from 'decimal.js';
+import { Kysely, sql, Transaction } from 'kysely';
+import type { RequestCtx } from '../auth/current';
+import { AppError } from '../common/app-error';
+import { isoDate, UUID } from '../common/validate';
+import { DB } from '../db/database';
+import type { InvoiceKind } from '../db/schema';
+import { withOrgTx } from '../db/tx';
+import { assertStock } from '../stock/stock.service';
+import type { BillIn } from '../vouchers/dto';
+import { PostingService } from '../vouchers/posting.service';
+import { mapDbError } from '../vouchers/rules';
+
+type Tx = Transaction<DB>;
+const KINDS: InvoiceKind[] = ['sales', 'purchase', 'credit_note', 'debit_note'];
+const HEADS = ['igst', 'cgst', 'sgst', 'cess'] as const;
+const ZERO = () => parseMoney('0.00');
+/** Invoice numbers restart every year, so a bill is known by its number and its year. */
+const billName = (no: string, fy: string) => `${no} (${fy})`;
+const bad = (m: string, f?: string) => new AppError('BAD_REQUEST', m, 400, f);
+const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
+
+type Line = CalcLineIn & { itemId?: string; ledgerId: string; description?: string; hsn?: string; unit?: string; itcEligible: boolean };
+interface Input {
+  kind: InvoiceKind; date: string; partyLedgerId: string; gstRegistrationId?: string; placeOfSupply?: string; reverseCharge: boolean;
+  roundToRupee: boolean; narration?: string; supplierInvoiceNo?: string; supplierInvoiceDate?: string; againstVoucherId?: string;
+  dueDate?: string; tdsRate?: string; lines: Line[];
+}
+
+function parse(b: any): Input {
+  if (!b || typeof b !== 'object') throw bad('Send an invoice.');
+  if (!KINDS.includes(b.type)) throw bad('type must be sales, purchase, credit_note or debit_note.', 'type');
+  const id = (v: unknown, f: string, req = false) => {
+    if (v === undefined || v === null || v === '') { if (req) throw bad('This is required.', f); return undefined; }
+    if (typeof v !== 'string' || !UUID.test(v)) throw bad('Choose from the list.', f);
+    return v;
+  };
+  const text = (v: unknown, f: string, max: number) => {
+    if (v === undefined || v === null || v === '') return undefined;
+    if (typeof v !== 'string' || v.length > max) throw bad(`${f} must be text up to ${max} characters.`, f);
+    return v.trim() || undefined;
+  };
+  const flag = (v: unknown, f: string, d: boolean) => {
+    if (v === undefined) return d;
+    if (typeof v !== 'boolean') throw bad(`${f} must be true or false.`, f);
+    return v;
+  };
+  const state = text(b.placeOfSupply, 'placeOfSupply', 2);
+  if (state && !(/^\d{2}$/.test(state) && +state >= 1 && +state <= 38)) throw new AppError('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 400, 'placeOfSupply');
+  if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > 500) throw bad('Add between 1 and 500 lines.', 'lines');
+  const purchase = b.type === 'purchase';
+  return {
+    kind: b.type, date: isoDate(b.date, 'date'), partyLedgerId: id(b.partyLedgerId, 'partyLedgerId', true)!,
+    gstRegistrationId: id(b.gstRegistrationId, 'gstRegistrationId'), placeOfSupply: state,
+    reverseCharge: flag(b.reverseCharge, 'reverseCharge', false), roundToRupee: flag(b.roundToRupee, 'roundToRupee', false),
+    narration: text(b.narration, 'narration', 1000), supplierInvoiceNo: purchase ? text(b.supplierInvoiceNo, 'supplierInvoiceNo', 50) : undefined,
+    supplierInvoiceDate: purchase && b.supplierInvoiceDate ? isoDate(b.supplierInvoiceDate, 'supplierInvoiceDate') : undefined,
+    againstVoucherId: id(b.againstVoucherId, 'againstVoucherId'), dueDate: b.dueDate ? isoDate(b.dueDate, 'dueDate') : undefined,
+    tdsRate: purchase ? text(b.tdsRate, 'tdsRate', 10) : undefined,
+    lines: b.lines.map((l: any, i: number): Line => {
+      const f = `lines[${i}]`;
+      if (!l || typeof l !== 'object') throw bad('Each line must be an object.', f);
+      const s = (k: string) => (l[k] === undefined || l[k] === null || l[k] === '' ? undefined : l[k]);
+      return {
+        itemId: id(l.itemId, `${f}.itemId`), ledgerId: id(l.ledgerId, `${f}.ledgerId`, true)!,
+        description: text(l.description, `${f}.description`, 500), hsn: text(l.hsn, `${f}.hsn`, 8), unit: text(l.unit, `${f}.unit`, 12),
+        qty: s('qty'), rate: s('rate'), amount: s('amount'), discountPct: s('discountPct'), discountAmount: s('discountAmount'),
+        gstRate: l.gstRate ?? '0', cessRate: s('cessRate'), taxInclusive: flag(l.taxInclusive, `${f}.taxInclusive`, false),
+        itcEligible: flag(l.itcEligible, `${f}.itcEligible`, true),
+      };
+    }),
+  };
+}
+const money = <T>(fn: () => T): T => {
+  try { return fn(); } catch (e) {
+    if (e instanceof MoneyError) throw new AppError('INVALID_AMOUNT', e.message, 400, e.field);
+    throw e;
+  }
+};
+
+@Injectable()
+export class InvoicesService {
+  constructor(@Inject(DB) private readonly db: Kysely<DB>, private readonly posting: PostingService) {
+    posting.onCancel.push((tx, ctx, id) => this.checkCancel(tx, ctx, id));
+  }
+
+  /** The same checks and arithmetic as saving, without writing anything. */
+  preview(ctx: RequestCtx, body: unknown) {
+    const a = parse(body);
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const p = await this.resolve(tx, ctx, a);
+      return { interState: p.interState, placeOfSupply: p.pos, ...p.calc, tds: p.tds, payable: p.payable, warnings: p.warnings, entries: await this.entryView(tx, p, a) };
+    });
+  }
+
+  async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
+    if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
+    const a = parse(body), companyId = ctx.companyId!;
+    try {
+      return await withOrgTx(this.db, ctx.orgId, async (tx) => {
+        const co = await this.posting.lockCompany(tx, ctx);
+        const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
+        if (seen) return { created: false, invoice: await this.render(tx, ctx, seen.id) };
+        const p = await this.resolve(tx, ctx, a);
+        const fy = fyOf(a.date, co.fyStartMonth).label;
+        await this.checkDuplicate(tx, ctx, a, fy);
+        const typeId = await this.typeFor(tx, ctx, a);
+        const billRef = await this.refBill(tx, ctx, a, p.payable);
+        const v = await this.posting.postDraft(tx, ctx, co, {
+          typeId, date: a.date, narration: a.narration, partyLedgerId: a.partyLedgerId, gstRegistrationId: a.gstRegistrationId,
+          placeOfSupply: p.pos, mode: 'invoice', idempotencyKey: key,
+          lines: (number) => p.entries.map((e, i) => (i === 0 && p.party.billwise
+            ? { ...e, bills: billRef ?? [{ kind: 'new_ref', billName: billName(a.supplierInvoiceNo ?? number, fy), dueDate: a.dueDate, amount: p.payable } as BillIn] } : e)),
+        });
+        const t = p.calc.totals;
+        await tx.insertInto('invoices').values({
+          voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
+          supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge,
+          party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
+          bill_name: billName(a.supplierInvoiceNo ?? v.number, fy),
+          against_voucher_id: a.againstVoucherId ?? null, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess,
+          round_off: t.roundOff, total: t.grandTotal, tds_rate: p.tds ? a.tdsRate! : null, tds_amount: p.tds ?? '0.00',
+        }).execute();
+        await tx.insertInto('invoice_lines').values(a.lines.map((l, i) => {
+          const c = p.calc.lines[i], it = l.itemId ? p.items.get(l.itemId)! : undefined;
+          return {
+            org_id: ctx.orgId, company_id: companyId, voucher_id: v.id, line_no: i + 1, item_id: l.itemId ?? null, ledger_id: l.ledgerId,
+            description: l.description ?? it?.name ?? null, hsn: l.hsn ?? it?.hsn ?? null, qty: l.qty ?? null, unit: l.unit ?? it?.unit ?? null,
+            rate: l.rate ?? null, gross: c.gross, discount: c.discount, taxable: c.taxable, gst_rate: l.gstRate, cess_rate: l.cessRate ?? '0',
+            cgst: c.cgst, sgst: c.sgst, igst: c.igst, cess: c.cess, itc_eligible: l.itcEligible,
+          };
+        })).execute();
+        await this.moveStock(tx, ctx, a, v.id, p);
+        return { created: true, invoice: await this.render(tx, ctx, v.id) };
+      });
+    } catch (e) {
+      return mapDbError(e);
+    }
+  }
+
+  get(ctx: RequestCtx, id: string) {
+    if (!UUID.test(id)) throw new AppError('NOT_FOUND', 'Not found.', 404);
+    return withOrgTx(this.db, ctx.orgId, (tx) => this.render(tx, ctx, id));
+  }
+
+  list(ctx: RequestCtx, q: Record<string, string | undefined>) {
+    const kind = q.type as InvoiceKind | undefined;
+    if (kind && !KINDS.includes(kind)) throw bad('Unknown type.', 'type');
+    return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
+      .innerJoin('ledgers as l', 'l.id', 'v.party_ledger_id')
+      .select(['v.id', 'i.kind', 'v.number', 'v.status', 'l.name as party', 'i.taxable', 'i.total', 'i.supplier_invoice_no as supplierInvoiceNo',
+        ymd('v.date').as('date'), sql<string>`(i.cgst + i.sgst + i.igst + i.cess)::text`.as('tax')])
+      .where('i.company_id', '=', ctx.companyId!).$if(!!kind, (x) => x.where('i.kind', '=', kind!))
+      .orderBy('v.date', 'desc').orderBy('v.created_at', 'desc').limit(200).execute());
+  }
+
+  // ---------- internals ----------
+  private async resolve(tx: Tx, ctx: RequestCtx, a: Input) {
+    const companyId = ctx.companyId!;
+    const outward = a.kind === 'sales' || a.kind === 'credit_note';
+    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['id', 'state_code'])
+      .where('id', '=', a.gstRegistrationId).where('company_id', '=', companyId).where('active', '=', true).executeTakeFirst() : undefined;
+    if (a.gstRegistrationId && !reg) throw bad('Choose a GST registration of this company.', 'gstRegistrationId');
+
+    const ids = [...new Set([a.partyLedgerId, ...a.lines.map((l) => l.ledgerId)])];
+    const ledgers = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
+      .select(['l.id', 'l.name', 'l.billwise', 'l.gstin', 'l.party_state_code', 'l.default_credit_days', 'g.behaves_as', 'g.nature'])
+      .where('l.company_id', '=', companyId).where('l.active', '=', true).where('l.id', 'in', ids).execute();
+    const byId = new Map(ledgers.map((l) => [l.id, l]));
+    const party = byId.get(a.partyLedgerId);
+    if (!party) throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, 'partyLedgerId');
+    if (!['sundry_debtor', 'sundry_creditor', 'cash', 'bank'].includes(party.behaves_as ?? '')) {
+      throw bad('Choose a customer, supplier, cash or bank ledger.', 'partyLedgerId');
+    }
+    a.lines.forEach((l, i) => {
+      const x = byId.get(l.ledgerId);
+      if (!x) throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, `lines[${i}].ledgerId`);
+      const ok = outward ? x.nature === 'income' : (x.nature === 'expense' || x.nature === 'asset') && !x.behaves_as;
+      if (!ok) throw bad(outward ? 'Choose an income ledger.' : 'Choose an expense or asset ledger.', `lines[${i}].ledgerId`);
+    });
+    const itemIds = [...new Set(a.lines.flatMap((l) => (l.itemId ? [l.itemId] : [])))];
+    const items = new Map((itemIds.length ? await tx.selectFrom('items').select(['id', 'name', 'kind', 'hsn', 'unit'])
+      .where('company_id', '=', companyId).where('active', '=', true).where('id', 'in', itemIds).execute() : []).map((i) => [i.id, i]));
+    a.lines.forEach((l, i) => {
+      if (!l.itemId) return;
+      if (!items.has(l.itemId)) throw new AppError('ITEM_NOT_FOUND', 'Item not found.', 404, `lines[${i}].itemId`);
+      if (items.get(l.itemId)!.kind === 'goods' && (!l.qty || money(() => parseQty(l.qty, `lines[${i}].qty`)).isZero())) {
+        throw bad('Enter a quantity.', `lines[${i}].qty`);
+      }
+    });
+
+    const partyState = party.gstin?.slice(0, 2) ?? party.party_state_code ?? null;
+    const taxed = a.lines.some((l) => Number(l.gstRate) > 0 || Number(l.cessRate ?? 0) > 0);
+    if (taxed && !reg) throw new AppError('GST_REGISTRATION_REQUIRED', 'Choose the GST registration this invoice belongs to.', 400, 'gstRegistrationId');
+    const pos = a.placeOfSupply ?? (outward ? partyState ?? reg?.state_code : reg?.state_code);
+    const supplierState = outward ? reg?.state_code ?? null : partyState;
+    if (taxed && !outward) {
+      if (!a.reverseCharge && !party.gstin) {
+        throw new AppError('UNREGISTERED_SUPPLIER', "This supplier has no GSTIN, so they can't charge GST. Add the GSTIN, set the rate to 0, or use reverse charge.", 400, 'partyLedgerId');
+      }
+      if (!supplierState) throw new AppError('PARTY_STATE_REQUIRED', "Enter the supplier's state first.", 400, 'partyLedgerId');
+    }
+    const interState = !!reg && !!pos && !!supplierState && supplierState !== pos;
+    const calc: InvoiceCalc = money(() => computeInvoice({ interState, lines: a.lines, roundToRupee: a.roundToRupee, reverseCharge: a.reverseCharge }));
+    const t = calc.totals;
+    if (parseMoney(t.grandTotal).lte(0)) throw new AppError('INVALID_AMOUNT', 'The invoice total must be more than zero.', 400, 'lines');
+    const tds = a.tdsRate ? money(() => computeTds(t.taxable, a.tdsRate!)) : undefined;
+    const payable = toMoneyString(parseMoney(t.grandTotal).minus(tds ? parseMoney(tds) : ZERO()));
+
+    // ---- ledger entries: party first ----
+    const taxL = reg ? await tx.selectFrom('gst_tax_ledgers').select(['kind', 'head', 'ledger_id']).where('gst_registration_id', '=', reg.id).execute() : [];
+    const taxId = (kind: string, head: string) => taxL.find((x) => x.kind === kind && x.head === head)!.ledger_id;
+    const role = async (r: 'round_off' | 'tds_payable', name: string) => {
+      const l = await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where('role', '=', r).executeTakeFirst();
+      if (!l) throw new AppError('LEDGER_MISSING', `The ${name} ledger is missing.`, 409);
+      return l.id;
+    };
+    // Written for sales and purchase; notes are the exact mirror.
+    const sign = a.kind === 'sales' || a.kind === 'debit_note' ? 1 : -1;
+    const acc = new Map<string, Decimal>(), order: string[] = [];
+    const add = (id: string, v: Decimal) => {
+      if (!acc.has(id)) { acc.set(id, ZERO()); order.push(id); }
+      acc.set(id, acc.get(id)!.plus(v));
+    };
+    const own = (k: (typeof HEADS)[number], i: number) => parseMoney(calc.lines[i][k]);
+    if (outward) {
+      a.lines.forEach((l, i) => add(l.ledgerId, parseMoney(calc.lines[i].taxable).neg().times(sign)));
+      if (!a.reverseCharge) for (const h of HEADS) if (!parseMoney(t[h]).isZero()) add(taxId('output', h), parseMoney(t[h]).neg().times(sign));
+    } else {
+      // Dr on purchase is -sign here: purchase has sign -1 (party is credited).
+      a.lines.forEach((l, i) => {
+        const tax = HEADS.reduce((s, h) => s.plus(own(h, i)), ZERO());
+        add(l.ledgerId, parseMoney(calc.lines[i].taxable).plus(l.itcEligible ? ZERO() : tax).times(-sign));
+      });
+      for (const h of HEADS) {
+        const credit = a.lines.reduce((s, l, i) => (l.itcEligible ? s.plus(own(h, i)) : s), ZERO());
+        if (!credit.isZero()) add(taxId('input', h), credit.times(-sign));
+        if (a.reverseCharge && !parseMoney(t[h]).isZero()) add(taxId('rcm', h), parseMoney(t[h]).times(sign));
+      }
+      if (tds && !parseMoney(tds).isZero()) add(await role('tds_payable', 'TDS Payable'), parseMoney(tds).times(sign));
+    }
+    if (!parseMoney(t.roundOff).isZero()) add(await role('round_off', 'Round Off'), parseMoney(t.roundOff).times(-sign));
+    const entries = [
+      { ledgerId: a.partyLedgerId, signed: toMoneyString(parseMoney(payable).times(sign)) },
+      ...order.map((id) => ({ ledgerId: id, signed: toMoneyString(acc.get(id)!) })),
+    ];
+
+    const std = standardGstRates(a.date).map(Number);
+    const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
+    const warnings = odd.map((r) => `${r}% is not a standard GST rate on this date. Check it.`);
+    return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings };
+  }
+
+  private async entryView(tx: Tx, p: { entries: { ledgerId: string; signed: string }[] }, _a: Input) {
+    const ls = await tx.selectFrom('ledgers').select(['id', 'name']).where('id', 'in', p.entries.map((e) => e.ledgerId)).execute();
+    const name = new Map(ls.map((l) => [l.id, l.name]));
+    return p.entries.filter((e) => !parseMoney(e.signed).isZero()).map((e) => {
+      const d = parseMoney(e.signed);
+      return { ledgerName: name.get(e.ledgerId), dr: d.gt(0) ? toMoneyString(d) : '', cr: d.lt(0) ? toMoneyString(d.neg()) : '' };
+    });
+  }
+
+  private async checkDuplicate(tx: Tx, ctx: RequestCtx, a: Input, fy: string) {
+    if (!a.supplierInvoiceNo) return;
+    const d = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id').select('v.number')
+      .where('i.company_id', '=', ctx.companyId!).where('i.kind', '=', 'purchase').where('v.status', '=', 'active')
+      .where('v.party_ledger_id', '=', a.partyLedgerId).where('v.fy', '=', fy).where(sql<boolean>`lower(i.supplier_invoice_no) = lower(${a.supplierInvoiceNo})`)
+      .executeTakeFirst();
+    if (d) throw new AppError('DUPLICATE_BILL', `This supplier's bill ${a.supplierInvoiceNo} is already entered as ${d.number}.`, 409, 'supplierInvoiceNo');
+  }
+
+  /** The series of this registration, or the company's own when it has none. */
+  private async typeFor(tx: Tx, ctx: RequestCtx, a: Input) {
+    const types = await tx.selectFrom('voucher_types').select(['id', 'gst_registration_id']).where('company_id', '=', ctx.companyId!)
+      .where('base_type', '=', a.kind).where('numbering', '=', 'auto').where('source_app_id', 'is', null).orderBy('name').execute();
+    const t = types.find((x) => x.gst_registration_id && x.gst_registration_id === a.gstRegistrationId) ?? types.find((x) => !x.gst_registration_id);
+    if (!t) throw new AppError('VOUCHER_TYPE_NOT_FOUND', 'Voucher type not found.', 404);
+    return t.id;
+  }
+
+  /** A note against an invoice settles what is still pending on it; anything beyond that stays on account. */
+  private async refBill(tx: Tx, ctx: RequestCtx, a: Input, payable: string): Promise<BillIn[] | null> {
+    if (a.kind === 'sales' || a.kind === 'purchase') {
+      if (a.againstVoucherId) throw bad('Only a credit or debit note is raised against an invoice.', 'againstVoucherId');
+      return null;
+    }
+    if (!a.againstVoucherId) return [{ kind: 'on_account', amount: payable }];
+    const o = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
+      .select(['v.id', 'v.number', 'v.party_ledger_id', 'i.kind', 'i.bill_name', ymd('v.date').as('date'), 'i.gst_registration_id', 'i.reverse_charge'])
+      .where('v.id', '=', a.againstVoucherId).where('v.company_id', '=', ctx.companyId!).where('v.status', '=', 'active').executeTakeFirst();
+    const want = a.kind === 'credit_note' ? 'sales' : 'purchase';
+    if (!o || o.kind !== want || o.party_ledger_id !== a.partyLedgerId) throw bad(`Choose an active ${want} invoice of this party.`, 'againstVoucherId');
+    if (o.gst_registration_id !== (a.gstRegistrationId ?? null) || o.reverse_charge !== a.reverseCharge) {
+      throw bad('Use the same GST registration and reverse-charge setting as the original invoice.', 'gstRegistrationId');
+    }
+    if (a.date < o.date) throw bad("A note can't be dated before its invoice.", 'date');
+    await this.checkReturnQty(tx, ctx, a, o.id);
+    const pend = (await this.posting.billPending(tx, ctx.companyId!, a.partyLedgerId, o.bill_name)).times(want === 'sales' ? 1 : -1);
+    const use = pend.gt(0) ? (pend.lt(parseMoney(payable)) ? pend : parseMoney(payable)) : ZERO();
+    const rest = parseMoney(payable).minus(use);
+    return [
+      ...(use.gt(0) ? [{ kind: 'agst_ref' as const, billName: o.bill_name, amount: toMoneyString(use) }] : []),
+      ...(rest.gt(0) ? [{ kind: 'on_account' as const, amount: toMoneyString(rest) }] : []),
+    ];
+  }
+
+  /** Can't return more of an item than the invoice had, counting earlier notes. */
+  private async checkReturnQty(tx: Tx, ctx: RequestCtx, a: Input, originalId: string) {
+    const { rows } = await sql<{ item_id: string; left: string }>`
+      select l.item_id, sum(case when l.voucher_id = ${originalId} then l.qty else -l.qty end)::text as left
+      from invoice_lines l join invoices i on i.voucher_id = l.voucher_id join vouchers v on v.id = l.voucher_id
+      where l.company_id = ${ctx.companyId!} and l.item_id is not null and v.status = 'active'
+        and (l.voucher_id = ${originalId} or i.against_voucher_id = ${originalId}) group by 1`.execute(tx);
+    const left = new Map(rows.map((r) => [r.item_id, parseQtySigned(r.left)]));
+    const want = new Map<string, Decimal>();
+    for (const l of a.lines) if (l.itemId && l.qty) want.set(l.itemId, (want.get(l.itemId) ?? ZERO()).plus(parseQty(l.qty)));
+    for (const [item, q] of want) {
+      const have = left.get(item) ?? ZERO();
+      if (q.gt(have)) throw new AppError('RETURN_TOO_MUCH', `Only ${have.toString()} can still be returned against this invoice.`, 400, 'lines');
+    }
+  }
+
+  private async moveStock(tx: Tx, ctx: RequestCtx, a: Input, voucherId: string, p: Awaited<ReturnType<InvoicesService['resolve']>>) {
+    const moves = a.lines.flatMap((l, i) => {
+      if (!l.itemId || p.items.get(l.itemId)!.kind !== 'goods') return [];
+      const c = p.calc.lines[i];
+      const tax = HEADS.reduce((s, h) => s.plus(parseMoney(c[h])), ZERO());
+      const kind = a.kind === 'purchase' ? 'in' as const : a.kind === 'credit_note' ? 'return' as const : 'out' as const;
+      return [{
+        org_id: ctx.orgId, company_id: ctx.companyId!, voucher_id: voucherId, stock_doc_id: null, date: a.date, item_id: l.itemId, kind,
+        qty: l.qty!, value: kind === 'in' ? toMoneyString(parseMoney(c.taxable).plus(l.itcEligible ? ZERO() : tax)) : null,
+        share: null, of_voucher_id: kind === 'return' ? a.againstVoucherId ?? null : null,
+      }];
+    });
+    if (!moves.length) return;
+    await tx.insertInto('stock_moves').values(moves).execute();
+    await assertStock(tx, ctx.companyId!);
+  }
+
+  private async checkCancel(tx: Tx, ctx: RequestCtx, id: string) {
+    const note = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id').select('v.number')
+      .where('i.company_id', '=', ctx.companyId!).where('i.against_voucher_id', '=', id).where('v.status', '=', 'active').executeTakeFirst();
+    if (note) throw new AppError('HAS_DEPENDENTS', `Cancel ${note.number} first.`, 409);
+    const landed = await tx.selectFrom('stock_docs').select('number').where('company_id', '=', ctx.companyId!)
+      .where('against_voucher_id', '=', id).where('status', '=', 'active').executeTakeFirst();
+    if (landed) throw new AppError('HAS_DEPENDENTS', `Cancel ${landed.number} first.`, 409);
+    const { rows } = await sql<{ number: string }>`
+      select v2.number from bill_allocations b join voucher_entries e on e.id = b.entry_id
+        join bill_allocations b2 on b2.company_id = b.company_id and b2.party_ledger_id = b.party_ledger_id and b2.bill_name = b.bill_name and b2.kind = 'agst_ref'
+        join voucher_entries e2 on e2.id = b2.entry_id join vouchers v2 on v2.id = e2.voucher_id
+      where e.voucher_id = ${id} and b.kind = 'new_ref' and v2.id <> ${id} and v2.status = 'active' limit 1`.execute(tx);
+    if (rows[0]) throw new AppError('HAS_DEPENDENTS', `${rows[0].number} settles this bill. Cancel or change it first.`, 409);
+  }
+
+  private async render(tx: Tx, ctx: RequestCtx, id: string) {
+    const i = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id').innerJoin('ledgers as l', 'l.id', 'v.party_ledger_id')
+      .select(['v.id', 'i.kind as type', 'v.number', 'v.status', 'v.narration', 'v.party_ledger_id as partyLedgerId', 'l.name as party', 'i.party_gstin as partyGstin',
+        'i.gst_registration_id as gstRegistrationId', 'i.place_of_supply as placeOfSupply', 'i.inter_state as interState', 'i.reverse_charge as reverseCharge',
+        'i.supplier_invoice_no as supplierInvoiceNo', 'i.bill_name as billName', 'i.against_voucher_id as againstVoucherId', 'i.taxable', 'i.cgst', 'i.sgst', 'i.igst', 'i.cess',
+        'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', ymd('v.date').as('date')])
+      .where('v.id', '=', id).where('v.company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (!i) throw new AppError('NOT_FOUND', 'Not found.', 404);
+    const lines = await tx.selectFrom('invoice_lines as x').leftJoin('items as t', 't.id', 'x.item_id')
+      .select(['x.item_id as itemId', 'x.ledger_id as ledgerId', 'x.description', 'x.hsn', 'x.qty', 'x.unit', 'x.rate', 'x.gross', 'x.discount', 'x.taxable',
+        'x.gst_rate as gstRate', 'x.cess_rate as cessRate', 'x.cgst', 'x.sgst', 'x.igst', 'x.cess', 'x.itc_eligible as itcEligible'])
+      .where('x.voucher_id', '=', id).orderBy('x.line_no').execute();
+    const es = await tx.selectFrom('voucher_entries as e').innerJoin('ledgers as l', 'l.id', 'e.ledger_id').select(['e.ledger_id', 'e.amount'])
+      .where('e.voucher_id', '=', id).orderBy('e.line_no').execute();
+    return {
+      ...i, payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
+      entries: await this.entryView(tx, { entries: es.map((e) => ({ ledgerId: e.ledger_id, signed: e.amount })) }, undefined as never),
+    };
+  }
+}
+const parseQtySigned = (s: string): Decimal => (s.startsWith('-') ? parseQty(s.slice(1)).neg() : parseQty(s));
