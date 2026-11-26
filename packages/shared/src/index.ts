@@ -5,3 +5,4 @@ export * from './stock';
 export * from './states';
 export * from './bank';
 export * from './gstr';
+export * from './print';
