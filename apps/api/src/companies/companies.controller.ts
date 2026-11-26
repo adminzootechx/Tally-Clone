@@ -13,7 +13,7 @@ const COLS = (tx: Transaction<DB>) =>
   tx.selectFrom('companies').select([
     'id', 'name', 'pan', 'state_code as stateCode', 'fy_start_month as fyStartMonth',
     fmt('books_from').as('booksFrom'), fmt('locked_until').as('lockedUntil'),
-    'address', 'phone', 'email', 'bank_details as bankDetails', 'invoice_terms as invoiceTerms',
+    'address', 'phone', 'email', 'bank_details as bankDetails', 'invoice_terms as invoiceTerms', 'credit_limit_mode as creditLimitMode',
   ]);
 /** Shown on printed invoices: [request key, column, longest]. */
 const PRINTED = [['address', 'address', 500], ['phone', 'phone', 40], ['email', 'email', 254], ['bankDetails', 'bank_details', 500], ['invoiceTerms', 'invoice_terms', 1000]] as const;
@@ -55,8 +55,12 @@ export class CompaniesController {
 
   @Patch('companies/:companyId') @Requires('company.manage')
   async patch(@Ctx() ctx: RequestCtx, @Param('companyId') id: string, @Body() b: any) {
-    const set: { name?: string; locked_until?: string | null } & Partial<Record<(typeof PRINTED)[number][1], string | null>> = {};
+    const set: { name?: string; locked_until?: string | null; credit_limit_mode?: 'warn' | 'block' } & Partial<Record<(typeof PRINTED)[number][1], string | null>> = {};
     if (b?.name !== undefined) set.name = str(b, 'name');
+    if (b?.creditLimitMode !== undefined) {
+      if (b.creditLimitMode !== 'warn' && b.creditLimitMode !== 'block') throw new AppError('BAD_REQUEST', 'Choose warn or block.', 400, 'creditLimitMode');
+      set.credit_limit_mode = b.creditLimitMode;
+    }
     for (const [key, column, max] of PRINTED) {
       const v = key === 'email' && b?.email ? emailOf(b) : optStr(b, key, max);
       if (v !== undefined) set[column] = v;

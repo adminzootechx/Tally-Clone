@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
-import { fromDrCr, MoneyError, splitDrCr, todayIST, toMoneyString } from '@bahi/shared';
+import { fromDrCr, MoneyError, parseMoney, splitDrCr, todayIST, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
@@ -27,7 +27,7 @@ const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
 const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
-  'bank_account_no_last4 as bankAccountNoLast4', 'address', 'active', 'is_system as isSystem', 'role',
+  'bank_account_no_last4 as bankAccountNoLast4', 'address', 'credit_limit as creditLimit', 'active', 'is_system as isSystem', 'role',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -182,11 +182,11 @@ export class MastersController {
       const group = await this.groupOf(tx, ctx, b?.groupId);
       const opening = f.opening ?? '0.00';
       const billwise = f.billwise ?? false;
-      check(group, opening, billwise);
+      check(group, opening, billwise, f.creditLimit);
       const { id } = await guard(tx.insertInto('ledgers').values({
         org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
         opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null,
-        gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null,
+        gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null, credit_limit: f.creditLimit ?? null,
       }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
       const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'create', after });
@@ -216,7 +216,9 @@ export class MastersController {
       const group = await this.groupOf(tx, ctx, b?.groupId ?? before.groupId);
       const opening = f.opening ?? before.openingAmount;
       const billwise = f.billwise ?? before.billwise;
-      check(group, opening, billwise);
+      // A ledger moved out of the debtors loses its limit with the move.
+      const leaving = group.behaves_as !== 'sundry_debtor' && f.creditLimit === undefined;
+      check(group, opening, billwise, f.creditLimit);
       const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise };
       if (name !== undefined) set.name = name;
       if (b?.active !== undefined) set.active = b.active;
@@ -227,6 +229,8 @@ export class MastersController {
       if (f.partyStateCode !== undefined) set.party_state_code = f.partyStateCode;
       if (f.bankAccountNoLast4 !== undefined) set.bank_account_no_last4 = f.bankAccountNoLast4;
       if (f.address !== undefined) set.address = f.address;
+      if (f.creditLimit !== undefined) set.credit_limit = f.creditLimit;
+      else if (leaving) set.credit_limit = null;
       await guard(tx.updateTable('ledgers').set(set).where('id', '=', id).execute(), dupLedger(name ?? before.name, f.code));
       const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'alter', before, after });
@@ -273,7 +277,10 @@ const dupLedger = (name: string, code?: string | null) => ({
   ledgers_company_id_code_key: new AppError('DUPLICATE_CODE', `Code ${code} is already used.`, 409, 'code'),
 });
 
-function check(group: { nature: string; behaves_as: string | null }, opening: string, billwise: boolean) {
+function check(group: { nature: string; behaves_as: string | null }, opening: string, billwise: boolean, creditLimit?: string | null) {
+  if (creditLimit != null && group.behaves_as !== 'sundry_debtor') {
+    throw new AppError('CREDIT_LIMIT_NOT_ALLOWED', 'A credit limit is only for sundry debtors.', 400, 'creditLimit');
+  }
   if (+opening !== 0 && (group.nature === 'income' || group.nature === 'expense')) {
     throw new AppError('OPENING_NOT_ALLOWED', "Income and expense ledgers can't have an opening balance.", 400, 'openingDr');
   }
@@ -315,8 +322,14 @@ function fields(b: any) {
   if (days != null && !(Number.isInteger(days) && days >= 0 && days <= 3650)) {
     throw bad('BAD_REQUEST', 'defaultCreditDays must be a whole number of days.', 'defaultCreditDays');
   }
+  let creditLimit: string | null | undefined;
+  if (b?.creditLimit !== undefined) {
+    if (b.creditLimit === null || b.creditLimit === '') creditLimit = null;
+    else if (typeof b.creditLimit === 'string' && /^\d{1,16}(\.\d{1,2})?$/.test(b.creditLimit)) creditLimit = toMoneyString(parseMoney(b.creditLimit));
+    else throw bad('INVALID_AMOUNT', 'Enter a credit limit like 50000.00.', 'creditLimit');
+  }
   return {
-    opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
+    creditLimit, opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
     address: opt(b, 'address', 500), alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
   };
 }

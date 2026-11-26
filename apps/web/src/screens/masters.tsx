@@ -25,7 +25,7 @@ export function Ledgers() {
 
 export function NewLedger({ name = '', group, onClose, onDone }: { name?: string; group?: string; onClose: () => void; onDone: (l: any) => void }) {
   const { base, groups } = useApp();
-  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', address: '', days: '', opening: '', side: 'dr', last4: '' });
+  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', address: '', limit: '', days: '', opening: '', side: 'dr', last4: '' });
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const g = groups.find((x) => x.id === f.groupId);
   const party = g?.behavesAs === 'sundry_debtor' || g?.behavesAs === 'sundry_creditor', canOpen = g && (g.nature === 'asset' || g.nature === 'liability');
@@ -36,7 +36,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
     setBusy(true); setErr(null);
     try {
       onDone(await post(`${base}/ledgers`, {
-        name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, address: f.address || undefined, billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
+        name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, address: f.address || undefined, ...(g?.behavesAs === 'sundry_debtor' && f.limit ? { creditLimit: f.limit } : {}), billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
         ...(g?.behavesAs === 'bank' && f.last4 ? { bankAccountNoLast4: f.last4 } : {}), ...(canOpen && f.opening ? (f.side === 'dr' ? { openingDr: f.opening } : { openingCr: f.opening }) : {}),
       }));
     } catch (x) { setErr(x as ApiError); setBusy(false); }
@@ -50,6 +50,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
         {party && <div className="grid"><Text label="GSTIN" value={f.gstin} set={(v) => up({ gstin: v.toUpperCase() })} error={e('gstin')} maxLength={15} hint="Leave empty if unregistered." />
           <Select label="State" value={f.state || f.gstin.slice(0, 2)} set={(v) => up({ state: v })} options={stateOpts()} /><Text label="Credit days" inputMode="numeric" value={f.days} set={(v) => up({ days: v.replace(/\D/g, '') })} error={e('defaultCreditDays')} /></div>}
         {party && <Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} hint="Printed on their invoices." />}
+        {g?.behavesAs === 'sundry_debtor' && <Text label="Credit limit" inputMode="decimal" value={f.limit} set={(v) => up({ limit: v })} error={e('creditLimit')} hint="Leave empty for no limit." />}
         {g?.behavesAs === 'bank' && <Text label="Last 4 digits of account number" inputMode="numeric" maxLength={4} value={f.last4} set={(v) => up({ last4: v.replace(/\D/g, '') })} error={e('bankAccountNoLast4')} />}
         {canOpen && <div className="grid"><Text label="Opening balance" inputMode="decimal" value={f.opening} set={(v) => up({ opening: v })} error={e('openingDr') ?? e('openingCr')} /><Select label="Side" value={f.side} set={(v) => up({ side: v })} options={[['dr', g?.nature === 'asset' ? 'Debit (they owe us, or we have it)' : 'Debit'], ['cr', g?.nature === 'liability' ? 'Credit (we owe it)' : 'Credit']]} /></div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save ledger</button></div>
@@ -60,14 +61,15 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
 
 /** The details of a party that its invoices carry. */
 function PartyDetails({ l, onClose, onDone }: { l: any; onClose: () => void; onDone: () => void }) {
-  const { base } = useApp();
-  const [f, set] = useState({ gstin: l.gstin ?? '', partyStateCode: l.partyStateCode ?? '', address: l.address ?? '' });
+  const { base, groupOf } = useApp();
+  const debtor = groupOf(l)?.behavesAs === 'sundry_debtor';
+  const [f, set] = useState({ creditLimit: l.creditLimit ?? '', gstin: l.gstin ?? '', partyStateCode: l.partyStateCode ?? '', address: l.address ?? '' });
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const up = (p: Partial<typeof f>) => set({ ...f, ...p });
   const e = (k: string) => (err?.field === k ? err.message : undefined);
   const save = async (ev: FormEvent) => {
     ev.preventDefault(); setBusy(true); setErr(null);
-    try { await call('PATCH', `${base}/ledgers/${l.id}`, f); onDone(); } catch (x) { setErr(x as ApiError); setBusy(false); }
+    try { await call('PATCH', `${base}/ledgers/${l.id}`, debtor ? f : { ...f, creditLimit: undefined }); onDone(); } catch (x) { setErr(x as ApiError); setBusy(false); }
   };
   return (
     <Dialog title={`Details of ${l.name}`} onClose={onClose}>
@@ -76,6 +78,7 @@ function PartyDetails({ l, onClose, onDone }: { l: any; onClose: () => void; onD
         <div className="grid"><Text label="GSTIN" value={f.gstin} set={(v) => up({ gstin: v.toUpperCase().trim() })} error={e('gstin')} maxLength={15} hint="Leave empty if unregistered." />
           <Select label="State" value={f.partyStateCode || f.gstin.slice(0, 2)} set={(v) => up({ partyStateCode: v })} options={stateOpts()} /></div>
         <Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} />
+        {debtor && <Text label="Credit limit" inputMode="decimal" value={f.creditLimit} set={(v) => up({ creditLimit: v })} error={e('creditLimit')} hint="Leave empty for no limit." />}
         <p className="hint">Invoices already made keep what they had.</p>
         <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" disabled={busy}>Save details</button></div>
       </form>

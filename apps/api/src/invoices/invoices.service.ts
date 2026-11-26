@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  CalcLineIn, computeInvoice, computeTds, fyOf, InvoiceCalc, MoneyError, parseMoney, parseQty, standardGstRates, toMoneyString,
+  CalcLineIn, computeInvoice, computeTds, formatINR, fyOf, InvoiceCalc, MoneyError, parseMoney, parseQty, standardGstRates, toMoneyString,
 } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
@@ -8,6 +8,7 @@ import type { RequestCtx } from '../auth/current';
 import { AppError } from '../common/app-error';
 import { isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
+import { ledgerBalance } from '../masters/ledgers.service';
 import type { InvoiceKind, PrintDetails } from '../db/schema';
 import { withOrgTx } from '../db/tx';
 import { assertStock } from '../stock/stock.service';
@@ -106,6 +107,7 @@ export class InvoicesService {
         const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
         if (seen) return { created: false, invoice: await this.render(tx, ctx, seen.id) };
         const p = await this.resolve(tx, ctx, a);
+        if (p.over?.blocks) throw new AppError('CREDIT_LIMIT_EXCEEDED', p.over.words, 409, 'partyLedgerId');
         const fy = fyOf(a.date, co.fyStartMonth).label;
         await this.checkDuplicate(tx, ctx, a, fy);
         const typeId = await this.typeFor(tx, ctx, a);
@@ -137,7 +139,7 @@ export class InvoicesService {
           };
         })).execute();
         await this.moveStock(tx, ctx, a, v.id, p);
-        return { created: true, invoice: await this.render(tx, ctx, v.id) };
+        return { created: true, invoice: { ...(await this.render(tx, ctx, v.id)), warnings: p.warnings } };
       });
     } catch (e) {
       return mapDbError(e);
@@ -170,7 +172,7 @@ export class InvoicesService {
 
     const ids = [...new Set([a.partyLedgerId, ...a.lines.map((l) => l.ledgerId)])];
     const ledgers = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
-      .select(['l.id', 'l.name', 'l.billwise', 'l.gstin', 'l.party_state_code', 'l.address', 'l.default_credit_days', 'g.behaves_as', 'g.nature'])
+      .select(['l.id', 'l.name', 'l.billwise', 'l.gstin', 'l.party_state_code', 'l.address', 'l.credit_limit', 'l.default_credit_days', 'g.behaves_as', 'g.nature'])
       .where('l.company_id', '=', companyId).where('l.active', '=', true).where('l.id', 'in', ids).execute();
     const byId = new Map(ledgers.map((l) => [l.id, l]));
     const party = byId.get(a.partyLedgerId);
@@ -254,7 +256,18 @@ export class InvoicesService {
     const std = standardGstRates(a.date).map(Number);
     const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
     const warnings = odd.map((r) => `${r}% is not a standard GST rate on this date. Check it.`);
-    return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings };
+    const over = a.kind === 'sales' ? await this.overLimit(tx, ctx, party, payable) : undefined;
+    if (over) warnings.push(over.blocks ? `${over.words} It can't be saved: this company blocks sales over the limit.` : over.words);
+    return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings, over };
+  }
+
+  /** What the customer would owe in all, later-dated entries included, so a backdated invoice can't slip under the limit. */
+  private async overLimit(tx: Tx, ctx: RequestCtx, party: { id: string; name: string; credit_limit: string | null }, amount: string) {
+    if (party.credit_limit === null) return undefined;
+    const owes = (await ledgerBalance(tx, party.id, '9999-12-31')).plus(parseMoney(amount));
+    if (owes.lte(parseMoney(party.credit_limit))) return undefined;
+    const co = await tx.selectFrom('companies').select('credit_limit_mode').where('id', '=', ctx.companyId!).executeTakeFirstOrThrow();
+    return { blocks: co.credit_limit_mode === 'block', words: `${party.name} would owe ${formatINR(owes)}, above the credit limit of ${formatINR(party.credit_limit)}.` };
   }
 
   private async printDetails(tx: Tx, ctx: RequestCtx, a: Input, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
