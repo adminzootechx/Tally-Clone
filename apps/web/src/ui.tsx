@@ -65,6 +65,13 @@ export const Text = ({ label, value, set, hint, error, type = 'text', ...rest }:
     <input id={id} className={`in ${rest.inputMode === 'decimal' ? 'num' : ''}`} type={type} value={value} aria-invalid={!!error} aria-describedby={d} onChange={(e) => set(e.target.value)} {...rest} />
   )}</Field>
 );
+export const Area = ({ label, value, set, hint, error, ...rest }: {
+  label: string; value: string; set: (v: string) => void; hint?: ReactNode; error?: string;
+} & Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'>) => (
+  <Field label={label} hint={hint} error={error}>{(id, d) => (
+    <textarea id={id} className="in" rows={3} value={value} aria-invalid={!!error} aria-describedby={d} onChange={(e) => set(e.target.value)} {...rest} />
+  )}</Field>
+);
 export const Select = ({ label, value, set, options, hint }: { label: string; value: string; set: (v: string) => void; options: [string, string][]; hint?: ReactNode }) => (
   <Field label={label} hint={hint}>{(id, d) => (
     <select id={id} className="in" value={value} aria-describedby={d} onChange={(e) => set(e.target.value)}>{options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>

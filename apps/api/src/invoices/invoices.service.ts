@@ -8,7 +8,7 @@ import type { RequestCtx } from '../auth/current';
 import { AppError } from '../common/app-error';
 import { isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
-import type { InvoiceKind } from '../db/schema';
+import type { InvoiceKind, PrintDetails } from '../db/schema';
 import { withOrgTx } from '../db/tx';
 import { assertStock } from '../stock/stock.service';
 import type { BillIn } from '../vouchers/dto';
@@ -117,7 +117,9 @@ export class InvoicesService {
             ? { ...e, bills: billRef ?? [{ kind: 'new_ref', billName: billName(a.supplierInvoiceNo ?? number, fy), dueDate: a.dueDate, amount: p.payable } as BillIn] } : e)),
         });
         const t = p.calc.totals;
+        const print = await this.printDetails(tx, ctx, a, p.party);
         await tx.insertInto('invoices').values({
+          print_details: JSON.stringify(print),
           voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
           supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge,
           party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
@@ -152,7 +154,7 @@ export class InvoicesService {
     if (kind && !KINDS.includes(kind)) throw bad('Unknown type.', 'type');
     return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
       .innerJoin('ledgers as l', 'l.id', 'v.party_ledger_id')
-      .select(['v.id', 'i.kind', 'v.number', 'v.status', 'l.name as party', 'i.taxable', 'i.total', 'i.supplier_invoice_no as supplierInvoiceNo',
+      .select(['v.id', 'i.kind', 'v.number', 'v.status', sql<string>`coalesce(i.print_details->'party'->>'name', l.name)`.as('party'), 'i.taxable', 'i.total', 'i.supplier_invoice_no as supplierInvoiceNo',
         ymd('v.date').as('date'), sql<string>`(i.cgst + i.sgst + i.igst + i.cess)::text`.as('tax')])
       .where('i.company_id', '=', ctx.companyId!).$if(!!kind, (x) => x.where('i.kind', '=', kind!))
       .orderBy('v.date', 'desc').orderBy('v.created_at', 'desc').limit(200).execute());
@@ -168,7 +170,7 @@ export class InvoicesService {
 
     const ids = [...new Set([a.partyLedgerId, ...a.lines.map((l) => l.ledgerId)])];
     const ledgers = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
-      .select(['l.id', 'l.name', 'l.billwise', 'l.gstin', 'l.party_state_code', 'l.default_credit_days', 'g.behaves_as', 'g.nature'])
+      .select(['l.id', 'l.name', 'l.billwise', 'l.gstin', 'l.party_state_code', 'l.address', 'l.default_credit_days', 'g.behaves_as', 'g.nature'])
       .where('l.company_id', '=', companyId).where('l.active', '=', true).where('l.id', 'in', ids).execute();
     const byId = new Map(ledgers.map((l) => [l.id, l]));
     const party = byId.get(a.partyLedgerId);
@@ -253,6 +255,18 @@ export class InvoicesService {
     const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
     const warnings = odd.map((r) => `${r}% is not a standard GST rate on this date. Check it.`);
     return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings };
+  }
+
+  private async printDetails(tx: Tx, ctx: RequestCtx, a: Input, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
+    const co = await tx.selectFrom('companies').select(['name', 'address', 'phone', 'email', 'state_code', 'bank_details', 'invoice_terms'])
+      .where('id', '=', ctx.companyId!).executeTakeFirstOrThrow();
+    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['gstin', 'state_code', 'address'])
+      .where('id', '=', a.gstRegistrationId).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
+    return {
+      company: { name: co.name, address: reg?.address ?? co.address, gstin: reg?.gstin ?? null, stateCode: reg?.state_code ?? co.state_code, phone: co.phone, email: co.email },
+      party: { name: party.name, address: party.address, gstin: party.gstin, stateCode: party.gstin?.slice(0, 2) ?? party.party_state_code },
+      bankDetails: co.bank_details, terms: co.invoice_terms,
+    };
   }
 
   private async entryView(tx: Tx, p: { entries: { ledgerId: string; signed: string }[] }, _a: Input) {
@@ -361,7 +375,8 @@ export class InvoicesService {
       .select(['v.id', 'i.kind as type', 'v.number', 'v.status', 'v.narration', 'v.party_ledger_id as partyLedgerId', 'l.name as party', 'i.party_gstin as partyGstin',
         'i.gst_registration_id as gstRegistrationId', 'i.place_of_supply as placeOfSupply', 'i.inter_state as interState', 'i.reverse_charge as reverseCharge',
         'i.supplier_invoice_no as supplierInvoiceNo', 'i.bill_name as billName', 'i.against_voucher_id as againstVoucherId', 'i.taxable', 'i.cgst', 'i.sgst', 'i.igst', 'i.cess',
-        'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', ymd('v.date').as('date')])
+        'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', 'i.print_details as print', ymd('v.date').as('date'),
+        sql<{ number: string; date: string } | null>`(select json_build_object('number', o.number, 'date', to_char(o.date, 'YYYY-MM-DD')) from vouchers o where o.id = i.against_voucher_id)`.as('against')])
       .where('v.id', '=', id).where('v.company_id', '=', ctx.companyId!).executeTakeFirst();
     if (!i) throw new AppError('NOT_FOUND', 'Not found.', 404);
     const lines = await tx.selectFrom('invoice_lines as x').leftJoin('items as t', 't.id', 'x.item_id')
@@ -371,7 +386,8 @@ export class InvoicesService {
     const es = await tx.selectFrom('voucher_entries as e').innerJoin('ledgers as l', 'l.id', 'e.ledger_id').select(['e.ledger_id', 'e.amount'])
       .where('e.voucher_id', '=', id).orderBy('e.line_no').execute();
     return {
-      ...i, payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
+      // An invoice keeps the name it was made with, even after the ledger is renamed.
+      ...i, party: i.print?.party.name ?? i.party, payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
       entries: await this.entryView(tx, { entries: es.map((e) => ({ ledgerId: e.ledger_id, signed: e.amount })) }, undefined as never),
     };
   }

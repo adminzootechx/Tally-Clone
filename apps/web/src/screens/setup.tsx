@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { ApiError, call, post, today, useGet } from '../api';
-import { Dialog, Load, Msg, Page, Select, Text, useApp } from '../ui';
+import { Area, Dialog, Load, Msg, Page, Select, Text, useApp } from '../ui';
 import { STATES } from '@bahi/shared';
 
 const states = (): [string, string][] => Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1]));
@@ -46,7 +46,7 @@ const roleName = (r: string) => ROLES.find(([k]) => k === r)?.[1].split(':')[0] 
 export function Setup() {
   const { base, company, regs, can, reloadMasters, me } = useApp();
   const [lock, setLock] = useState(company.lockedUntil ?? ''), [msg, setMsg] = useState<{ k: 'good' | 'bad'; t: string } | null>(null);
-  const [addReg, setAddReg] = useState(false), [addUser, setAddUser] = useState(false);
+  const [addReg, setAddReg] = useState(false), [addUser, setAddUser] = useState(false), [place, setPlace] = useState<any>(null);
   const members = useGet<any[]>(can('users.manage') ? `${base}/members` : null);
   const log = useGet<any[]>(can('editlog.view') ? `${base}/edit-log?limit=30` : null);
   const run = async (f: () => Promise<unknown>, ok: string) => { try { await f(); setMsg({ k: 'good', t: ok }); reloadMasters(); members.reload(); log.reload(); } catch (e) { setMsg({ k: 'bad', t: (e as Error).message }); } };
@@ -55,11 +55,13 @@ export function Setup() {
       {msg && <Msg kind={msg.k}>{msg.t}</Msg>}
       <div className="halves">
         <section className="sched" aria-labelledby="g"><div className="sched-h"><h2 id="g">GST registrations</h2>{can('company.manage') && <button className="btn" onClick={() => setAddReg(true)}>Add GSTIN</button>}</div>
-          {regs.length ? regs.map((r) => <div className="ln" key={r.id}><span>{r.label ? `${r.label}, ` : ''}{r.stateName}</span><span>{r.gstin}</span></div>) : <div className="ln"><span>Not registered for GST yet.</span><span /></div>}</section>
+          {regs.length ? regs.map((r) => <div className="ln" key={r.id}><span>{r.label ? `${r.label}, ` : ''}{r.stateName}</span><span>{r.gstin}{can('company.manage') && <button className="btn plain" aria-label={`Address of ${r.gstin}`} onClick={() => setPlace(r)}>Address</button>}</span></div>) : <div className="ln"><span>Not registered for GST yet.</span><span /></div>}</section>
         <section className="sched" aria-labelledby="l"><div className="sched-h"><h2 id="l">Lock the books</h2></div>
           <div style={{ padding: 18, display: 'grid', gap: 12 }}><Text label="No changes up to and including" type="date" value={lock} set={setLock} hint="Entries, invoices and stock on or before this date can't be added, changed or cancelled." />
             <div className="row"><button className="btn pri" disabled={!can('company.manage') || lock === (company.lockedUntil ?? '')} onClick={() => run(() => call('PATCH', base, { lockedUntil: lock || null }), lock ? 'Books locked.' : 'Books unlocked.')}>Save lock date</button></div></div></section>
       </div>
+      {can('company.manage') && <PrintedDetails onSaved={() => run(async () => undefined, 'Invoice details saved. New invoices will show them.')} />}
+      {place && <Dialog title={`Address for ${place.gstin}`} onClose={() => setPlace(null)}><PlaceForm reg={place} onClose={() => setPlace(null)} onDone={() => { setPlace(null); reloadMasters(); setMsg({ k: 'good', t: 'Address saved. New invoices will show it.' }); }} /></Dialog>}
       {can('users.manage') && <section className="sched" aria-labelledby="p"><div className="sched-h"><h2 id="p">People and access</h2><button className="btn" onClick={() => setAddUser(true)}>Add person</button></div>
         <Load q={members}>{(ms) => <div className="tw"><table><thead><tr><th>Name</th><th>Email</th><th>Access in this company</th></tr></thead>
           <tbody>{ms.map((m) => <tr key={m.userId ?? m.id}><td>{m.name}{m.email === me.email && <span className="muted"> (you)</span>}</td><td>{m.email}</td><td>{m.email === me.email ? roleName(m.role) : <select className="in" style={{ maxWidth: 360 }} aria-label={`Access for ${m.name}`} value={m.role} onChange={(e) => run(() => call('PATCH', `${base}/members/${m.userId ?? m.id}`, { role: e.target.value }), `${m.name} is now ${roleName(e.target.value)}.`)}>{ROLES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>}</td></tr>)}</tbody></table></div>}</Load></section>}
@@ -68,6 +70,45 @@ export function Setup() {
       {addReg && <Ask title="Add GSTIN" fields={[['gstin', 'GSTIN', 'Each GSTIN gets its own tax ledgers and invoice series.'], ['label', 'Short name', 'For example Mumbai. Optional.']]} onClose={() => setAddReg(false)} save={(v) => post(`${base}/gst-registrations`, { gstin: v.gstin.toUpperCase().trim(), label: v.label || undefined })} done={() => { setAddReg(false); reloadMasters(); setMsg({ k: 'good', t: 'GSTIN added.' }); }} />}
       {addUser && <Ask title="Add person" fields={[['name', 'Name', ''], ['email', 'Email', ''], ['password', 'First password', 'At least 10 characters. Ask them to change it.']]} role onClose={() => setAddUser(false)} save={(v) => post(`${base}/members`, v)} done={() => { setAddUser(false); members.reload(); setMsg({ k: 'good', t: 'Person added.' }); }} />}
     </Page>
+  );
+}
+
+function PrintedDetails({ onSaved }: { onSaved: () => void }) {
+  const { base, company } = useApp();
+  const [f, set] = useState({ address: company.address ?? '', phone: company.phone ?? '', email: company.email ?? '', bankDetails: company.bankDetails ?? '', invoiceTerms: company.invoiceTerms ?? '' });
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const up = (p: Partial<typeof f>) => set({ ...f, ...p });
+  const e = (k: string) => (err?.field === k ? err.message : undefined);
+  const save = async (ev: FormEvent) => {
+    ev.preventDefault(); setBusy(true); setErr(null);
+    try { await call('PATCH', base, f); onSaved(); } catch (x) { setErr(x as ApiError); }
+    setBusy(false);
+  };
+  return (
+    <section className="sched" aria-labelledby="pi"><div className="sched-h"><h2 id="pi">On your invoices</h2><span>Invoices already made keep what they had</span></div>
+      <form style={{ padding: 18, display: 'grid', gap: 16 }} onSubmit={save} noValidate>
+        {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
+        <div className="grid"><Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} />
+          <Area label="Bank details for payment" value={f.bankDetails} set={(v) => up({ bankDetails: v })} error={e('bankDetails')} maxLength={500} />
+          <Area label="Terms" value={f.invoiceTerms} set={(v) => up({ invoiceTerms: v })} error={e('invoiceTerms')} maxLength={1000} /></div>
+        <div className="grid"><Text label="Phone" value={f.phone} set={(v) => up({ phone: v })} error={e('phone')} maxLength={40} /><Text label="Email" type="email" value={f.email} set={(v) => up({ email: v })} error={e('email')} /></div>
+        <div className="row"><button className="btn" disabled={busy}>Save invoice details</button></div>
+      </form></section>
+  );
+}
+
+function PlaceForm({ reg, onClose, onDone }: { reg: any; onClose: () => void; onDone: () => void }) {
+  const { base } = useApp();
+  const [address, setAddress] = useState<string>(reg.address ?? ''), [err, setErr] = useState('');
+  const save = async (ev: FormEvent) => {
+    ev.preventDefault();
+    try { await call('PATCH', `${base}/gst-registrations/${reg.id}`, { address }); onDone(); } catch (x) { setErr((x as Error).message); }
+  };
+  return (
+    <form style={{ display: 'grid', gap: 16 }} onSubmit={save} noValidate>
+      <Area label="Address of this place of business" value={address} set={setAddress} error={err || undefined} maxLength={500} hint="Leave empty to print the company address." autoFocus />
+      <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri">Save address</button></div>
+    </form>
   );
 }
 

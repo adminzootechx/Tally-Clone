@@ -1,7 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useMemo, useRef, useState } from 'react';
-import { ApiError, get, nice, post, today, useGet } from '../api';
-import { Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
+import { ApiError, call, get, nice, post, today, useGet } from '../api';
+import { Area, Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
 import { STATES } from '@bahi/shared';
 
 const fyStart = (d: string, m: number) => `${Number(d.slice(5, 7)) >= m ? d.slice(0, 4) : Number(d.slice(0, 4)) - 1}-${String(m).padStart(2, '0')}-01`;
@@ -25,7 +25,7 @@ export function Ledgers() {
 
 export function NewLedger({ name = '', group, onClose, onDone }: { name?: string; group?: string; onClose: () => void; onDone: (l: any) => void }) {
   const { base, groups } = useApp();
-  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', days: '', opening: '', side: 'dr', last4: '' });
+  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', address: '', days: '', opening: '', side: 'dr', last4: '' });
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const g = groups.find((x) => x.id === f.groupId);
   const party = g?.behavesAs === 'sundry_debtor' || g?.behavesAs === 'sundry_creditor', canOpen = g && (g.nature === 'asset' || g.nature === 'liability');
@@ -36,7 +36,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
     setBusy(true); setErr(null);
     try {
       onDone(await post(`${base}/ledgers`, {
-        name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
+        name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, address: f.address || undefined, billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
         ...(g?.behavesAs === 'bank' && f.last4 ? { bankAccountNoLast4: f.last4 } : {}), ...(canOpen && f.opening ? (f.side === 'dr' ? { openingDr: f.opening } : { openingCr: f.opening }) : {}),
       }));
     } catch (x) { setErr(x as ApiError); setBusy(false); }
@@ -49,6 +49,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
         <Select label="Group" value={f.groupId} set={(v) => up({ groupId: v })} options={groups.map((x): [string, string] => [x.id, x.name])} />
         {party && <div className="grid"><Text label="GSTIN" value={f.gstin} set={(v) => up({ gstin: v.toUpperCase() })} error={e('gstin')} maxLength={15} hint="Leave empty if unregistered." />
           <Select label="State" value={f.state || f.gstin.slice(0, 2)} set={(v) => up({ state: v })} options={stateOpts()} /><Text label="Credit days" inputMode="numeric" value={f.days} set={(v) => up({ days: v.replace(/\D/g, '') })} error={e('defaultCreditDays')} /></div>}
+        {party && <Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} hint="Printed on their invoices." />}
         {g?.behavesAs === 'bank' && <Text label="Last 4 digits of account number" inputMode="numeric" maxLength={4} value={f.last4} set={(v) => up({ last4: v.replace(/\D/g, '') })} error={e('bankAccountNoLast4')} />}
         {canOpen && <div className="grid"><Text label="Opening balance" inputMode="decimal" value={f.opening} set={(v) => up({ opening: v })} error={e('openingDr') ?? e('openingCr')} /><Select label="Side" value={f.side} set={(v) => up({ side: v })} options={[['dr', g?.nature === 'asset' ? 'Debit (they owe us, or we have it)' : 'Debit'], ['cr', g?.nature === 'liability' ? 'Credit (we owe it)' : 'Credit']]} /></div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save ledger</button></div>
@@ -57,14 +58,41 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
   );
 }
 
+/** The details of a party that its invoices carry. */
+function PartyDetails({ l, onClose, onDone }: { l: any; onClose: () => void; onDone: () => void }) {
+  const { base } = useApp();
+  const [f, set] = useState({ gstin: l.gstin ?? '', partyStateCode: l.partyStateCode ?? '', address: l.address ?? '' });
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const up = (p: Partial<typeof f>) => set({ ...f, ...p });
+  const e = (k: string) => (err?.field === k ? err.message : undefined);
+  const save = async (ev: FormEvent) => {
+    ev.preventDefault(); setBusy(true); setErr(null);
+    try { await call('PATCH', `${base}/ledgers/${l.id}`, f); onDone(); } catch (x) { setErr(x as ApiError); setBusy(false); }
+  };
+  return (
+    <Dialog title={`Details of ${l.name}`} onClose={onClose}>
+      <form style={{ display: 'grid', gap: 16 }} onSubmit={save} noValidate>
+        {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
+        <div className="grid"><Text label="GSTIN" value={f.gstin} set={(v) => up({ gstin: v.toUpperCase().trim() })} error={e('gstin')} maxLength={15} hint="Leave empty if unregistered." />
+          <Select label="State" value={f.partyStateCode || f.gstin.slice(0, 2)} set={(v) => up({ partyStateCode: v })} options={stateOpts()} /></div>
+        <Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} />
+        <p className="hint">Invoices already made keep what they had.</p>
+        <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" disabled={busy}>Save details</button></div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Statement({ id }: { id: string }) {
-  const { base, ledgers, groupOf, go } = useApp();
+  const { base, ledgers, groupOf, go, can, reloadMasters } = useApp();
+  const [edit, setEdit] = useState(false);
   const [from, setFrom] = useState(useFyStart()), [to, setTo] = useState(today());
   const l = ledgers.find((x) => x.id === id);
   const q = useGet<any>(from && to && from <= to ? `${base}/ledgers/${id}/statement?from=${from}&to=${to}` : null);
   if (!l) return <Msg kind="bad">This ledger doesn't exist in this company.</Msg>;
   return (
-    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<button className="btn" onClick={() => print()}>Print</button>}>
+    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<>{can('masters.manage') && ['sundry_debtor', 'sundry_creditor'].includes(groupOf(l)?.behavesAs ?? '') && <button className="btn" onClick={() => setEdit(true)}>Edit details</button>}<button className="btn" onClick={() => print()}>Print</button></>}>
+      {edit && <PartyDetails l={l} onClose={() => setEdit(false)} onDone={() => { reloadMasters(); setEdit(false); }} />}
       <div className="grid" style={{ maxWidth: 460 }}><Text label="From" type="date" value={from} set={setFrom} /><Text label="To" type="date" value={to} set={setTo} error={from > to ? 'To must be after From.' : undefined} /></div>
       <div className="sched"><Load q={q}>{(x) => <div className="tw"><table>
         <thead><tr><th>Date</th><th>Particulars</th><th>Voucher</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>

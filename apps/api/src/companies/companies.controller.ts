@@ -3,7 +3,7 @@ import { Kysely, sql, Transaction } from 'kysely';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { recordEdit } from '../audit/edit-log';
 import { AppError } from '../common/app-error';
-import { isoDate, str, UUID } from '../common/validate';
+import { emailOf, isoDate, optStr, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { seedChart } from './seed-chart';
@@ -13,7 +13,10 @@ const COLS = (tx: Transaction<DB>) =>
   tx.selectFrom('companies').select([
     'id', 'name', 'pan', 'state_code as stateCode', 'fy_start_month as fyStartMonth',
     fmt('books_from').as('booksFrom'), fmt('locked_until').as('lockedUntil'),
+    'address', 'phone', 'email', 'bank_details as bankDetails', 'invoice_terms as invoiceTerms',
   ]);
+/** Shown on printed invoices: [request key, column, longest]. */
+const PRINTED = [['address', 'address', 500], ['phone', 'phone', 40], ['email', 'email', 254], ['bankDetails', 'bank_details', 500], ['invoiceTerms', 'invoice_terms', 1000]] as const;
 
 @Controller()
 export class CompaniesController {
@@ -52,8 +55,12 @@ export class CompaniesController {
 
   @Patch('companies/:companyId') @Requires('company.manage')
   async patch(@Ctx() ctx: RequestCtx, @Param('companyId') id: string, @Body() b: any) {
-    const set: { name?: string; locked_until?: string | null } = {};
+    const set: { name?: string; locked_until?: string | null } & Partial<Record<(typeof PRINTED)[number][1], string | null>> = {};
     if (b?.name !== undefined) set.name = str(b, 'name');
+    for (const [key, column, max] of PRINTED) {
+      const v = key === 'email' && b?.email ? emailOf(b) : optStr(b, key, max);
+      if (v !== undefined) set[column] = v;
+    }
     if (b?.lockedUntil !== undefined) set.locked_until = b.lockedUntil === null ? null : isoDate(b.lockedUntil, 'lockedUntil');
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const before = await COLS(tx).where('id', '=', id).forUpdate().executeTakeFirstOrThrow();

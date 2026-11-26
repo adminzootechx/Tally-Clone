@@ -4,7 +4,7 @@ import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { AppError } from '../common/app-error';
-import { asOfOf, str, UUID } from '../common/validate';
+import { asOfOf, optStr as opt, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { isValidGstin } from './gstin';
@@ -12,11 +12,6 @@ import { ledgerBalances } from '../reports/balances';
 import { ledgerBalance } from './ledgers.service';
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
-const opt = (b: any, k: string, max: number): string | null | undefined => {
-  if (b?.[k] === undefined) return undefined;
-  return b[k] === null || b[k] === '' ? null : str(b, k, max);
-};
-
 /** Maps a unique-violation to a friendly 409. */
 async function guard<T>(p: Promise<T>, map: Record<string, AppError>): Promise<T> {
   try { return await p; } catch (e: any) {
@@ -32,7 +27,7 @@ const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
 const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
-  'bank_account_no_last4 as bankAccountNoLast4', 'active', 'is_system as isSystem', 'role',
+  'bank_account_no_last4 as bankAccountNoLast4', 'address', 'active', 'is_system as isSystem', 'role',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -191,7 +186,7 @@ export class MastersController {
       const { id } = await guard(tx.insertInto('ledgers').values({
         org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
         opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null,
-        gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null,
+        gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null,
       }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
       const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'create', after });
@@ -231,6 +226,7 @@ export class MastersController {
       if (f.gstin !== undefined) set.gstin = f.gstin;
       if (f.partyStateCode !== undefined) set.party_state_code = f.partyStateCode;
       if (f.bankAccountNoLast4 !== undefined) set.bank_account_no_last4 = f.bankAccountNoLast4;
+      if (f.address !== undefined) set.address = f.address;
       await guard(tx.updateTable('ledgers').set(set).where('id', '=', id).execute(), dupLedger(name ?? before.name, f.code));
       const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'alter', before, after });
@@ -321,6 +317,6 @@ function fields(b: any) {
   }
   return {
     opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
-    alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
+    address: opt(b, 'address', 500), alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
   };
 }

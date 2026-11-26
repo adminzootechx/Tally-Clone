@@ -5,6 +5,7 @@ import { ApiError, nice, post, today, useGet } from '../api';
 import { Combo, Empty, entryKeys, fig, figOr0, inr, Load, Msg, Page, qty, rate, Select, Text, useApp, useLedgerOpts } from '../ui';
 import { NewItem, NewLedger } from './masters';
 import { CancelButton, useDebounced } from './vouchers';
+import { Paper } from './paper';
 import { STATES } from '@bahi/shared';
 
 type Kind = 'sales' | 'purchase' | 'credit_note' | 'debit_note';
@@ -190,13 +191,16 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
   const out = v.type === 'sales' || v.type === 'credit_note', side = out ? 'sales' : 'purchases';
   const reg = regs.find((r) => r.id === v.gstRegistrationId);
   const name = v.type === 'sales' ? (v.reg || Number(v.cgst) || Number(v.igst) ? 'Tax invoice' : 'Invoice') : cap(TITLE[v.type as Kind]);
+  // A purchase bill is the supplier's document, so printing it prints this record. The others are ours to send.
   return (
+    <>
+    {v.type !== 'purchase' && <Paper v={v} />}
     <Page title={`${name} ${v.number}`} lead={<>{nice(v.date)}{v.supplierInvoiceNo ? ` · supplier's bill ${v.supplierInvoiceNo}` : ''}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
       actions={<><button className="btn" onClick={() => print()}>Print</button>
         {v.status === 'active' && can('voucher.create') && (v.type === 'sales' || v.type === 'purchase') && <a className="btn" href={`#/${side}/new/${v.id}`}>{out ? 'Credit note' : 'Debit note'}</a>}
         {v.status === 'active' && can('voucher.cancel') && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={() => { reloadMasters(); reload(); }} />}</>}>
       <div className="halves">
-        <div className="panel" style={{ gap: 4 }}><h2>{company.name}</h2><span>{reg ? `GSTIN ${reg.gstin}` : 'No GSTIN'}</span><span className="muted">{reg?.stateName}</span></div>
+        <div className="panel" style={{ gap: 4 }}><h2>{v.print?.company.name ?? company.name}</h2><span>{reg ? `GSTIN ${reg.gstin}` : 'No GSTIN'}</span><span className="muted">{reg?.stateName}</span></div>
         <div className="panel" style={{ gap: 4 }}><h2>{v.party}</h2><span>{v.partyGstin ? `GSTIN ${v.partyGstin}` : 'No GSTIN'}</span>{v.placeOfSupply && <span className="muted">Place of supply: {STATES[v.placeOfSupply] ?? v.placeOfSupply}{v.reverseCharge ? ' · Reverse charge' : ''}</span>}</div>
       </div>
       <div className="tw"><table>
@@ -209,5 +213,6 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
       </div>
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>
+    </>
   );
 }

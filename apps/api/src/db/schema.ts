@@ -13,6 +13,7 @@ export interface CompaniesTable {
   id: Id; org_id: string; name: string; pan: string | null; tan: string | null;
   fy_start_month: Generated<number>; books_from: string | null; locked_until: string | null;
   credit_limit_mode: Generated<'warn' | 'block'>; state_code: string | null; created_at: Ts;
+  address: string | null; phone: string | null; email: string | null; bank_details: string | null; invoice_terms: string | null;
 }
 export interface MembershipsTable {
   id: Id; org_id: string; user_id: string; company_id: string;
@@ -21,7 +22,7 @@ export interface MembershipsTable {
 }
 export interface GstRegistrationsTable {
   id: Id; org_id: string; company_id: string; gstin: string; state_code: string;
-  state_name: string; reg_type: string; label: string | null; active: Generated<boolean>;
+  state_name: string; reg_type: string; label: string | null; active: Generated<boolean>; address: string | null;
 }
 
 type Nature = 'asset' | 'liability' | 'income' | 'expense';
@@ -36,6 +37,7 @@ export interface LedgersTable {
   credit_limit: string | null; cost_centre_applicable: Generated<boolean>; gstin: string | null;
   party_state_code: string | null; bank_account_no_last4: string | null; reconciled_upto: string | null;
   active: Generated<boolean>; is_system: Generated<boolean>; role: 'round_off' | 'tds_payable' | null;
+  address: string | null;
 }
 export interface VoucherTypesTable {
   id: Id; org_id: string; company_id: string;
@@ -85,6 +87,13 @@ export interface InvoicesTable {
   supplier_invoice_no: string | null; supplier_invoice_date: string | null; bill_name: string; against_voucher_id: string | null;
   taxable: string; cgst: string; sgst: string; igst: string; cess: string; round_off: string; total: string;
   tds_rate: string | null; tds_amount: Generated<string>;
+  print_details: ColumnType<PrintDetails | null, string | null, never>;
+}
+/** What the printed document shows, as it was when the invoice was made. */
+export interface PrintDetails {
+  company: { name: string; address: string | null; gstin: string | null; stateCode: string | null; phone: string | null; email: string | null };
+  party: { name: string; address: string | null; gstin: string | null; stateCode: string | null };
+  bankDetails: string | null; terms: string | null;
 }
 export interface InvoiceLinesTable {
   id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; item_id: string | null; ledger_id: string;

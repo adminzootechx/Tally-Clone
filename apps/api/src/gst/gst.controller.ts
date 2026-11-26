@@ -1,11 +1,11 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Patch, Post, Query } from '@nestjs/common';
 import { GstDoc, gstr1, gstr3b, gstSetOff, Heads, parseMoney, SetOff, STATES, toMoneyString } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { AppError } from '../common/app-error';
-import { isoDate, isUnique, str, UUID } from '../common/validate';
+import { isoDate, isUnique, optStr, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { isValidGstin } from '../masters/gstin';
@@ -46,8 +46,27 @@ export class GstController {
   @Get('gst-registrations')
   list(@Ctx() ctx: RequestCtx) {
     return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('gst_registrations')
-      .select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'active'])
+      .select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address', 'active'])
       .where('company_id', '=', ctx.companyId!).orderBy('gstin').execute());
+  }
+
+  /** The address of this place of business, printed on its invoices. */
+  @Patch('gst-registrations/:id') @Requires('company.manage')
+  change(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
+    const address = optStr(b, 'address', 500);
+    const missing = () => new AppError('NOT_FOUND', 'Not found.', 404);
+    if (!UUID.test(id)) throw missing();
+    return withOrgTx(this.db, ctx.orgId, async (tx) => {
+      const find = () => tx.selectFrom('gst_registrations').select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address'])
+        .where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+      const before = await find();
+      if (!before) throw missing();
+      if (address === undefined) return before;
+      await tx.updateTable('gst_registrations').set({ address }).where('id', '=', id).execute();
+      const after = (await find())!;
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'gst_registration', entityId: id, action: 'alter', before, after });
+      return after;
+    });
   }
 
   /** Adds a GSTIN with its own tax ledgers; from the second one on it also gets its own invoice series. */

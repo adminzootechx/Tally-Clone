@@ -25,6 +25,12 @@ export const str = (b: any, k: string, max = 200): string => {
   return v.trim();
 };
 
+/** An optional text field: undefined when not sent, null when cleared. */
+export const optStr = (b: any, k: string, max: number): string | null | undefined => {
+  if (b?.[k] === undefined) return undefined;
+  return b[k] === null || b[k] === '' ? null : str(b, k, max);
+};
+
 export const emailOf = (b: any): string => {
   const e = str(b, 'email', 254).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new AppError('INVALID_EMAIL', 'Enter a valid email address.', 400, 'email');
