@@ -88,6 +88,8 @@ export interface InvoicesTable {
   taxable: string; cgst: string; sgst: string; igst: string; cess: string; round_off: string; total: string;
   tds_rate: string | null; tds_amount: Generated<string>;
   print_details: ColumnType<PrintDetails | null, string | null, never>;
+  tds_section: string | null; tds_code: string | null; replaces_voucher_id: string | null;
+  entered: ColumnType<unknown, string | null, never>;
 }
 /** What the printed document shows, as it was when the invoice was made. */
 export interface PrintDetails {

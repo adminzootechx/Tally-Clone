@@ -105,6 +105,7 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
   if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b} base="" id={b} /> : <VoucherList />;
   if (a === 'sales' || a === 'purchases') {
     const kinds = a === 'sales' ? (['sales', 'credit_note'] as const) : (['purchase', 'debit_note'] as const);
+    if (b === 'correct' && c) return <Invoice key={'fix' + c} kind={kinds[0]} correct={c} />;
     if (b === 'new') return <Invoice key={a + c} kind={c ? kinds[1] : kinds[0]} against={c && c !== 'note' ? c : undefined} />;
     return b && b !== 'notes' ? <Invoice key={b} kind={kinds[0]} id={b} /> : <InvoiceList kind={b ? kinds[1] : kinds[0]} side={a} />;
   }

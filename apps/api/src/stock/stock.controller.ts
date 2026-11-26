@@ -58,7 +58,9 @@ const dup = (e: any, name: string): never => {
 export class StockController {
   constructor(@Inject(DB) private readonly db: Kysely<DB>, private readonly posting: PostingService) {
     // Cancelling a purchase must not leave later issues without stock.
-    posting.onCancel.push(async (tx, ctx, voucherId) => {
+    // A correction posts its new movements next, and checks stock once both are in place.
+    posting.onCancel.push(async (tx, ctx, voucherId, replacing) => {
+      if (replacing) return;
       const has = await tx.selectFrom('stock_moves').select('seq').where('voucher_id', '=', voucherId).limit(1).executeTakeFirst();
       if (has) await assertStock(tx, ctx.companyId!);
     });

@@ -34,17 +34,18 @@ export function InvoiceList({ kind, side }: { kind: Kind; side: 'sales' | 'purch
   );
 }
 
-interface L { itemId: string; ledgerId: string; description: string; hsn: string; qty: string; rate: string; disc: string; gst: string; cess: string; incl: boolean; itc: boolean; more: boolean }
+interface L { itemId: string; ledgerId: string; description: string; hsn: string; qty: string; rate: string; disc: string; discAmount: string; gst: string; cess: string; incl: boolean; itc: boolean; more: boolean }
 
-export function Invoice({ kind, id, against }: { kind: Kind; id?: string; against?: string }) {
+export function Invoice({ kind, id, against, correct }: { kind: Kind; id?: string; against?: string; correct?: string }) {
   const { base } = useApp();
-  const old = useGet<any>(id || against ? `${base}/invoices/${id ?? against}` : null);
+  const old = useGet<any>(id || against || correct ? `${base}/invoices/${id ?? against ?? correct}` : null);
+  if (correct) return <Load q={old}>{(v) => (v.entered && v.status === 'active' ? <Entry kind={v.type} fix={v} /> : <Msg kind="bad">This invoice can't be corrected here. <a href={`#/${v.type === 'sales' || v.type === 'credit_note' ? 'sales' : 'purchases'}/${v.id}`}>Back to {v.number}</a></Msg>)}</Load>;
   if (id) return <Load q={old}>{(v) => <Show v={v} reload={old.reload} />}</Load>;
   if (against) return <Load q={old}>{(v) => <Entry kind={kind} from={v} />}</Load>;
   return <Entry kind={kind} />;
 }
 
-function Entry({ kind, from }: { kind: Kind; from?: any }) {
+function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
   const { base, regs, items, ledgers, groupOf, go, can, reloadMasters } = useApp();
   const outward = kind === 'sales' || kind === 'credit_note', side = outward ? 'sales' : 'purchases';
   const partyFilter = useCallback((_l: any, g: any) => ['sundry_debtor', 'sundry_creditor', 'cash', 'bank'].includes(g?.behavesAs), []);
@@ -53,12 +54,19 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
   const itemOpts = useMemo(() => items.filter((i) => i.active).map((i) => ({ id: i.id, label: i.name, note: `${qty(i.gstRate)}%` })), [items]);
   const first = (name: string) => ledgers.find((l) => l.active && groupOf(l)?.name === name)?.id ?? '';
   const defLedger = first(outward ? 'Sales Accounts' : 'Purchase Accounts') || lineLedgers[0]?.id || '';
-  const blank = (): L => ({ itemId: '', ledgerId: defLedger, description: '', hsn: '', qty: '', rate: '', disc: '', gst: '18', cess: '', incl: false, itc: true, more: false });
-  const [f, setF] = useState({
+  const blank = (): L => ({ itemId: '', ledgerId: defLedger, description: '', hsn: '', qty: '', rate: '', disc: '', discAmount: '', gst: '18', cess: '', incl: false, itc: true, more: false });
+  const was = fix?.entered;
+  const [f, setF] = useState(() => (was ? {
+    date: was.date as string, party: was.partyLedgerId as string, reg: (was.gstRegistrationId ?? '') as string, pos: (was.placeOfSupply ?? '') as string, rc: !!was.reverseCharge,
+    round: !!was.roundToRupee, no: was.supplierInvoiceNo ?? '', supDate: was.supplierInvoiceDate ?? '', due: was.dueDate ?? '', tds: was.tdsRate ?? '', section: was.tdsSection ?? '', code: was.tdsCode ?? '', narration: was.narration ?? '',
+  } : {
     date: today(), party: from?.partyLedgerId ?? '', reg: from ? from.gstRegistrationId ?? '' : regs[0]?.id ?? '', pos: from?.placeOfSupply ?? '', rc: !!from?.reverseCharge,
-    round: kind === 'sales', no: '', supDate: '', due: '', tds: '', narration: '',
-  });
-  const [lines, setLines] = useState<L[]>(() => (from ? from.lines.map((l: any): L => ({ ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: qty(l.qty), rate: l.qty ? qty(l.rate) : l.taxable, gst: qty(l.gstRate), cess: Number(l.cessRate) ? qty(l.cessRate) : '', itc: l.itcEligible })) : [blank()]));
+    round: kind === 'sales', no: '', supDate: '', due: '', tds: '', section: '', code: '', narration: '',
+  }));
+  const [lines, setLines] = useState<L[]>(() => (was ? was.lines.map((l: any): L => ({
+    ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: l.qty ?? '', rate: (l.qty ? l.rate : l.amount) ?? '',
+    disc: l.discountPct ?? '', discAmount: l.discountAmount ?? '', gst: l.gstRate, cess: l.cessRate ?? '', incl: !!l.taxInclusive, itc: l.itcEligible !== false,
+  })) : from ? from.lines.map((l: any): L => ({ ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: qty(l.qty), rate: l.qty ? qty(l.rate) : l.taxable, gst: qty(l.gstRate), cess: Number(l.cessRate) ? qty(l.cessRate) : '', itc: l.itcEligible })) : [blank()]));
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const [make, setMake] = useState<{ what: 'party' | 'item'; i: number; name: string } | null>(null);
   const key = useRef(crypto.randomUUID());
@@ -71,7 +79,7 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
   const supplier = outward ? regState : partyState;
   const interState = !!regState && !!pos && !!supplier && supplier !== pos;
   const used = lines.filter((l) => l.rate || l.qty);
-  const toCalc = (l: L): CalcLineIn => ({ ...(l.qty ? { qty: l.qty, rate: l.rate } : { amount: l.rate }), discountPct: l.disc, gstRate: l.gst || '0', cessRate: l.cess, taxInclusive: l.incl });
+  const toCalc = (l: L): CalcLineIn => ({ ...(l.qty ? { qty: l.qty, rate: l.rate } : { amount: l.rate }), discountPct: l.disc, discountAmount: l.disc ? undefined : l.discAmount || undefined, gstRate: l.gst || '0', cessRate: l.cess, taxInclusive: l.incl });
   // Same function the server posts from, so the figures on screen are the figures saved.
   const calc = useMemo<InvoiceCalc | null>(() => {
     if (!used.length) return null;
@@ -79,8 +87,8 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
   }, [JSON.stringify(used), interState, f.round, f.rc]);
   const body = {
     type: kind, date: f.date, partyLedgerId: f.party, gstRegistrationId: f.reg || undefined, placeOfSupply: f.pos || undefined, reverseCharge: f.rc, roundToRupee: f.round,
-    narration: f.narration || undefined, dueDate: f.due || undefined, againstVoucherId: from?.id,
-    ...(kind === 'purchase' ? { supplierInvoiceNo: f.no || undefined, supplierInvoiceDate: f.supDate || undefined, tdsRate: f.tds || undefined } : {}),
+    narration: f.narration || undefined, dueDate: f.due || undefined, againstVoucherId: from?.id ?? was?.againstVoucherId, replacesVoucherId: fix?.id,
+    ...(kind === 'purchase' ? { supplierInvoiceNo: f.no || undefined, supplierInvoiceDate: f.supDate || undefined, tdsRate: f.tds || undefined, tdsSection: f.tds ? f.section || undefined : undefined, tdsCode: f.tds ? f.code || undefined : undefined } : {}),
     lines: used.map((l) => ({ itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l), itcEligible: l.itc })),
   };
   const ready = !!calc && !!f.party && used.every((l) => l.ledgerId);
@@ -112,8 +120,8 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
   const rateOpts = [...new Set([...rates, ...lines.map((l) => l.gst).filter(Boolean)])].sort((a, b) => Number(a) - Number(b));
   let n = -1;
   return (
-    <Page title={`New ${TITLE[kind]}`} lead={from ? `Against ${from.number} of ${nice(from.date)}, ${from.party}. Change quantities to what is coming back.` : undefined}
-      actions={!from && <div className="seg">{([['sales', 'Sales', 'F8'], ['purchase', 'Purchase', 'F9']] as const).map(([k, t, fk]) => <a key={k} href={k === 'sales' ? '#/sales/new' : '#/purchases/new'} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{fk}</span></a>)}</div>}>
+    <Page title={fix ? `Correct ${fix.number}` : `New ${TITLE[kind]}`} lead={fix ? `Saving cancels ${fix.number} and makes a new ${TITLE[kind]} with a new number. If ${fix.number} is in a return you've filed, raise a note instead.` : from ? `Against ${from.number} of ${nice(from.date)}, ${from.party}. Change quantities to what is coming back.` : undefined}
+      actions={!from && !fix && <div className="seg">{([['sales', 'Sales', 'F8'], ['purchase', 'Purchase', 'F9']] as const).map(([k, t, fk]) => <a key={k} href={k === 'sales' ? '#/sales/new' : '#/purchases/new'} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{fk}</span></a>)}</div>}>
       <form className="sched" onKeyDown={entryKeys(save)} onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="grid" style={{ padding: 18 }}>
           <div className="field" style={{ gridColumn: 'span 1' }}><label htmlFor="iparty">{outward ? 'Customer' : 'Supplier'}</label>
@@ -140,7 +148,7 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
                 <td className="wide" data-l="Ledger"><select className="in" aria-label={`Ledger, line ${i + 1}`} value={l.ledgerId} onChange={(e) => set(i, { ledgerId: e.target.value })}>{!l.ledgerId && <option value="">Choose</option>}{lineLedgers.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select></td>
                 <td data-l={`Quantity${it ? ` (${it.unit})` : ''}`}><input className="in num" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} value={l.qty} placeholder={it?.unit} onChange={(e) => set(i, { qty: e.target.value })} /></td>
                 <td data-l={l.qty ? 'Rate' : 'Rate or amount'}><input className="in num" inputMode="decimal" aria-label={`${l.qty ? 'Rate' : 'Rate or amount'}, line ${i + 1}`} value={l.rate} onChange={(e) => set(i, { rate: e.target.value })} /></td>
-                <td data-l="Discount %"><input className="in num" inputMode="decimal" aria-label={`Discount percent, line ${i + 1}`} value={l.disc} onChange={(e) => set(i, { disc: e.target.value })} /></td>
+                <td data-l="Discount %"><input className="in num" inputMode="decimal" aria-label={`Discount percent, line ${i + 1}`} value={l.disc} placeholder={l.discAmount ? `₹${l.discAmount}` : undefined} onChange={(e) => set(i, { disc: e.target.value, discAmount: '' })} /></td>
                 <td data-l="GST %"><select className="in" aria-label={`GST rate, line ${i + 1}`} value={l.gst} onChange={(e) => set(i, { gst: e.target.value })} disabled={!f.reg}>{rateOpts.map((r) => <option key={r} value={r}>{r}%</option>)}</select></td>
                 <td className="num calc" data-l="Taxable">{figOr0(c?.taxable)}</td><td className="num calc" data-l="Tax">{figOr0(tax)}</td>
                 <td className="wide"><div className="row" style={{ gap: 0, flexWrap: 'nowrap' }}><button type="button" className="btn plain icon" aria-expanded={l.more} aria-label={`More for line ${i + 1}`} onClick={() => set(i, { more: !l.more })}><ChevronDown size={17} /></button>
@@ -159,14 +167,15 @@ function Entry({ kind, from }: { kind: Kind; from?: any }) {
         <div className="halves" style={{ padding: 18, borderTop: '1px solid var(--rule)' }}>
           <div style={{ display: 'grid', gap: 16 }}>
             <Text label="Narration" value={f.narration} set={(narration) => up({ narration })} maxLength={1000} />
-            {kind === 'purchase' && <Text label="TDS %" inputMode="decimal" value={f.tds} set={(x) => up({ tds: x })} hint="On the taxable value. Leave empty if none." error={fe('tds.rate')} />}
+            {kind === 'purchase' && <div className="grid"><Text label="TDS %" inputMode="decimal" value={f.tds} set={(x) => up({ tds: x })} hint="On the taxable value. Leave empty if none." error={fe('tds.rate') ?? fe('tdsRate')} />
+              {f.tds && <><Text label="TDS section" value={f.section} set={(x) => up({ section: x.trim() })} maxLength={20} hint="As in the notification" error={fe('tdsSection')} /><Text label="Payment code" value={f.code} set={(x) => up({ code: x.trim() })} maxLength={10} error={fe('tdsCode')} /></>}</div>}
             {pre?.warnings?.map((w: string) => <Msg key={w} kind="warn">{w}</Msg>)}
             {pre && <details><summary style={{ cursor: 'pointer', fontWeight: 600, minHeight: 32 }}>Accounting entries</summary><div className="tw" style={{ marginTop: 8 }}><table><thead><tr><th>Ledger</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
               <tbody>{pre.entries.map((e: any, i: number) => <tr key={i}><td>{e.ledgerName}</td><td className="num">{fig(e.dr)}</td><td className="num">{fig(e.cr)}</td></tr>)}</tbody></table></div></details>}
           </div>
           <Totals t={calc?.totals} inter={interState} rc={f.rc} tds={tds} />
         </div>
-        <div className="bar" style={{ justifyContent: 'flex-end' }}><button className="btn pri" data-next disabled={!ready || busy}>{busy ? 'Saving…' : `Save ${TITLE[kind]}`} <span className="kbd desk">Ctrl S</span></button></div>
+        <div className="bar" style={{ justifyContent: 'flex-end' }}><button className="btn pri" data-next disabled={!ready || busy}>{busy ? 'Saving…' : fix ? `Cancel ${fix.number} and save` : `Save ${TITLE[kind]}`} <span className="kbd desk">Ctrl S</span></button></div>
       </form>
       {make?.what === 'party' && <NewLedger name={make.name} group={outward ? 'Sundry Debtors' : 'Sundry Creditors'} onClose={() => setMake(null)} onDone={(l) => { reloadMasters(); up({ party: l.id }); setMake(null); }} />}
       {make?.what === 'item' && <NewItem name={make.name} onClose={() => setMake(null)} onDescribe={() => { set(make.i, { description: make.name, itemId: '' }); setMake(null); }} onDone={(x) => { reloadMasters(); set(make.i, { itemId: x.id, hsn: x.hsn ?? '', gst: qty(x.gstRate) || '0', description: '' }); setMake(null); }} />}
@@ -198,6 +207,7 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
     <Page title={`${name} ${v.number}`} lead={<>{nice(v.date)}{v.supplierInvoiceNo ? ` · supplier's bill ${v.supplierInvoiceNo}` : ''}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
       actions={<><button className="btn" onClick={() => print()}>Print</button>
         {v.status === 'active' && can('voucher.create') && (v.type === 'sales' || v.type === 'purchase') && <a className="btn" href={`#/${side}/new/${v.id}`}>{out ? 'Credit note' : 'Debit note'}</a>}
+        {v.status === 'active' && v.entered && can('voucher.create') && can('voucher.cancel') && <a className="btn" href={`#/${side}/correct/${v.id}`}>Correct</a>}
         {v.status === 'active' && can('voucher.cancel') && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={() => { reloadMasters(); reload(); }} />}</>}>
       <div className="halves">
         <div className="panel" style={{ gap: 4 }}><h2>{v.print?.company.name ?? company.name}</h2><span>{reg ? `GSTIN ${reg.gstin}` : 'No GSTIN'}</span><span className="muted">{reg?.stateName}</span></div>
@@ -211,6 +221,8 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
         <div className="tw"><table><thead><tr><th>Accounting entry</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead><tbody>{v.entries.map((e: any, i: number) => <tr key={i}><td>{e.ledgerName}</td><td className="num">{fig(e.dr)}</td><td className="num">{fig(e.cr)}</td></tr>)}</tbody></table></div>
         <Totals t={{ taxable: v.taxable, cgst: v.cgst, sgst: v.sgst, igst: v.igst, cess: v.cess, tax: '', roundOff: v.roundOff, grandTotal: v.total }} inter={v.interState} rc={v.reverseCharge} tds={v.tdsAmount} />
       </div>
+      {v.replaces && <p className="lead">Corrects <a href={`#/${side}/${v.replaces.id}`}>{v.replaces.number}</a>, which is cancelled.</p>}
+      {(v.tdsSection || v.tdsCode) && <p className="lead">TDS{v.tdsSection ? ` section ${v.tdsSection}` : ''}{v.tdsCode ? ` · payment code ${v.tdsCode}` : ''}</p>}
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>
     </>

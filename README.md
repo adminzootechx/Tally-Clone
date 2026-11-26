@@ -44,7 +44,7 @@ pnpm test           # runs apps/api and packages/shared suites
 - `companies/:id/vouchers` - create (requires `Idempotency-Key`), update (`If-Match`), cancel, list, get
 - `companies/:id/reports` - outstanding, trial-balance, profit-loss, balance-sheet, day-book, group-summary; `ledgers/:id/statement`
 - `companies/:id/dashboard` - liquidity, receivables, payables, pnl-trend, header
-- `companies/:id/invoices` - sales, purchase, credit and debit notes; `invoices/preview` computes without saving
+- `companies/:id/invoices` - sales, purchase, credit and debit notes; `invoices/preview` computes without saving; `replacesVoucherId` cancels an invoice and saves its correction in one step
 - `companies/:id/items`, `stock-journals`, `landed-costs`, `stock-docs` - stock
 - `companies/:id/gst-registrations`, `gst/set-off`, `reports/gst` - GST, per GSTIN
 - `companies/:id/bank/:ledgerId` (+ `/statement`, `/match`, `/clear`, `/reconciled`, `/brs`), `bank/lines/:id/unmatch|voucher` - bank reconciliation

@@ -36,7 +36,8 @@ type VRow = Awaited<ReturnType<ReturnType<typeof VROW>['executeTakeFirstOrThrow'
 @Injectable()
 export class PostingService {
   /** Higher modules register checks that run inside the cancel transaction, after the status changes. */
-  readonly onCancel: ((tx: Tx, ctx: RequestCtx, voucherId: string) => Promise<void>)[] = [];
+  /** `replacing` is true when a corrected document is about to be posted in the same transaction. */
+  readonly onCancel: ((tx: Tx, ctx: RequestCtx, voucherId: string, replacing: boolean) => Promise<void>)[] = [];
 
   constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
 
@@ -175,21 +176,23 @@ export class PostingService {
   // ---------- cancel ----------
   cancel(ctx: RequestCtx, id: string) {
     if (!UUID.test(id)) throw notFound();
-    return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      const co = await this.lockCompany(tx, ctx);
-      const old = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
-      if (!old) throw notFound();
-      this.checkEditable(old);
-      await this.checkNotReconciled(tx, id);
-      checkDate(old.date, co, false);
-      const before = await this.render(tx, ctx, old);
-      await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })
-        .where('id', '=', id).execute();
-      for (const check of this.onCancel) await check(tx, ctx, id);
-      const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
-      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
-      return after;
-    });
+    return withOrgTx(this.db, ctx.orgId, async (tx) => this.cancelIn(tx, ctx, await this.lockCompany(tx, ctx), id));
+  }
+
+  /** Cancels inside the caller's transaction; call lockCompany first. */
+  async cancelIn(tx: Tx, ctx: RequestCtx, co: Company, id: string, replacing = false) {
+    const old = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
+    if (!old) throw notFound();
+    this.checkEditable(old);
+    await this.checkNotReconciled(tx, id);
+    checkDate(old.date, co, false);
+    const before = await this.render(tx, ctx, old);
+    await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })
+      .where('id', '=', id).execute();
+    for (const check of this.onCancel) await check(tx, ctx, id, replacing);
+    const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
+    await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
+    return after;
   }
 
   // ---------- read ----------

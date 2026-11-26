@@ -5,6 +5,7 @@ import {
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
 import type { RequestCtx } from '../auth/current';
+import { PERMISSIONS } from '../auth/permissions';
 import { AppError } from '../common/app-error';
 import { isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
@@ -29,7 +30,7 @@ type Line = CalcLineIn & { itemId?: string; ledgerId: string; description?: stri
 interface Input {
   kind: InvoiceKind; date: string; partyLedgerId: string; gstRegistrationId?: string; placeOfSupply?: string; reverseCharge: boolean;
   roundToRupee: boolean; narration?: string; supplierInvoiceNo?: string; supplierInvoiceDate?: string; againstVoucherId?: string;
-  dueDate?: string; tdsRate?: string; lines: Line[];
+  dueDate?: string; tdsRate?: string; tdsSection?: string; tdsCode?: string; replacesVoucherId?: string; lines: Line[];
 }
 
 function parse(b: any): Input {
@@ -54,6 +55,13 @@ function parse(b: any): Input {
   if (state && !(/^\d{2}$/.test(state) && +state >= 1 && +state <= 38)) throw new AppError('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 400, 'placeOfSupply');
   if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > 500) throw bad('Add between 1 and 500 lines.', 'lines');
   const purchase = b.type === 'purchase';
+  const tdsRate = purchase ? text(b.tdsRate, 'tdsRate', 10) : undefined;
+  const tdsRef = (k: 'tdsSection' | 'tdsCode', max: number) => {
+    const v = purchase ? text(b[k], k, max) : undefined;
+    if (v && !/^[0-9A-Za-z()./-]+$/.test(v)) throw bad('Use letters, numbers, brackets, dots, slashes or hyphens, with no spaces.', k);
+    if (v && !tdsRate) throw bad('Enter the TDS rate too.', 'tdsRate');
+    return v;
+  };
   return {
     kind: b.type, date: isoDate(b.date, 'date'), partyLedgerId: id(b.partyLedgerId, 'partyLedgerId', true)!,
     gstRegistrationId: id(b.gstRegistrationId, 'gstRegistrationId'), placeOfSupply: state,
@@ -61,7 +69,7 @@ function parse(b: any): Input {
     narration: text(b.narration, 'narration', 1000), supplierInvoiceNo: purchase ? text(b.supplierInvoiceNo, 'supplierInvoiceNo', 50) : undefined,
     supplierInvoiceDate: purchase && b.supplierInvoiceDate ? isoDate(b.supplierInvoiceDate, 'supplierInvoiceDate') : undefined,
     againstVoucherId: id(b.againstVoucherId, 'againstVoucherId'), dueDate: b.dueDate ? isoDate(b.dueDate, 'dueDate') : undefined,
-    tdsRate: purchase ? text(b.tdsRate, 'tdsRate', 10) : undefined,
+    tdsRate, tdsSection: tdsRef('tdsSection', 20), tdsCode: tdsRef('tdsCode', 10), replacesVoucherId: id(b.replacesVoucherId, 'replacesVoucherId'),
     lines: b.lines.map((l: any, i: number): Line => {
       const f = `lines[${i}]`;
       if (!l || typeof l !== 'object') throw bad('Each line must be an object.', f);
@@ -106,6 +114,8 @@ export class InvoicesService {
         const co = await this.posting.lockCompany(tx, ctx);
         const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
         if (seen) return { created: false, invoice: await this.render(tx, ctx, seen.id) };
+        // The old one goes first, so bills, stock, credit and duplicate checks all see the books without it.
+        if (a.replacesVoucherId) await this.cancelReplaced(tx, ctx, co, a);
         const p = await this.resolve(tx, ctx, a);
         if (p.over?.blocks) throw new AppError('CREDIT_LIMIT_EXCEEDED', p.over.words, 409, 'partyLedgerId');
         const fy = fyOf(a.date, co.fyStartMonth).label;
@@ -122,6 +132,8 @@ export class InvoicesService {
         const print = await this.printDetails(tx, ctx, a, p.party);
         await tx.insertInto('invoices').values({
           print_details: JSON.stringify(print),
+          entered: JSON.stringify({ ...a, replacesVoucherId: undefined }), replaces_voucher_id: a.replacesVoucherId ?? null,
+          tds_section: p.tds ? a.tdsSection ?? null : null, tds_code: p.tds ? a.tdsCode ?? null : null,
           voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
           supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge,
           party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
@@ -139,6 +151,7 @@ export class InvoicesService {
           };
         })).execute();
         await this.moveStock(tx, ctx, a, v.id, p);
+        if (a.replacesVoucherId) await assertStock(tx, companyId);
         return { created: true, invoice: { ...(await this.render(tx, ctx, v.id)), warnings: p.warnings } };
       });
     } catch (e) {
@@ -256,18 +269,28 @@ export class InvoicesService {
     const std = standardGstRates(a.date).map(Number);
     const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
     const warnings = odd.map((r) => `${r}% is not a standard GST rate on this date. Check it.`);
-    const over = a.kind === 'sales' ? await this.overLimit(tx, ctx, party, payable) : undefined;
+    const over = a.kind === 'sales' ? await this.overLimit(tx, ctx, party, payable, a.replacesVoucherId) : undefined;
     if (over) warnings.push(over.blocks ? `${over.words} It can't be saved: this company blocks sales over the limit.` : over.words);
     return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings, over };
   }
 
   /** What the customer would owe in all, later-dated entries included, so a backdated invoice can't slip under the limit. */
-  private async overLimit(tx: Tx, ctx: RequestCtx, party: { id: string; name: string; credit_limit: string | null }, amount: string) {
+  private async overLimit(tx: Tx, ctx: RequestCtx, party: { id: string; name: string; credit_limit: string | null }, amount: string, replacing?: string) {
     if (party.credit_limit === null) return undefined;
-    const owes = (await ledgerBalance(tx, party.id, '9999-12-31')).plus(parseMoney(amount));
+    // When previewing a correction the old invoice is still in the books; when saving it is already cancelled.
+    const old = replacing ? await tx.selectFrom('voucher_entries as e').innerJoin('vouchers as v', 'v.id', 'e.voucher_id').select(sql<string>`coalesce(sum(e.amount), 0)::text`.as('amount'))
+      .where('e.voucher_id', '=', replacing).where('e.ledger_id', '=', party.id).where('v.company_id', '=', ctx.companyId!).where('v.status', '=', 'active').executeTakeFirstOrThrow() : undefined;
+    const owes = (await ledgerBalance(tx, party.id, '9999-12-31')).plus(parseMoney(amount)).minus(old && Number(old.amount) ? parseMoney(old.amount) : ZERO());
     if (owes.lte(parseMoney(party.credit_limit))) return undefined;
     const co = await tx.selectFrom('companies').select('credit_limit_mode').where('id', '=', ctx.companyId!).executeTakeFirstOrThrow();
     return { blocks: co.credit_limit_mode === 'block', words: `${party.name} would owe ${formatINR(owes)}, above the credit limit of ${formatINR(party.credit_limit)}.` };
+  }
+
+  private async cancelReplaced(tx: Tx, ctx: RequestCtx, co: Parameters<PostingService['cancelIn']>[2], a: Input) {
+    if (!(PERMISSIONS[ctx.role!] as string[]).includes('voucher.cancel')) throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
+    const old = await tx.selectFrom('invoices').select('kind').where('voucher_id', '=', a.replacesVoucherId!).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (old?.kind !== a.kind) throw bad('Choose an invoice of the same type to correct.', 'replacesVoucherId');
+    await this.posting.cancelIn(tx, ctx, co, a.replacesVoucherId!, true);
   }
 
   private async printDetails(tx: Tx, ctx: RequestCtx, a: Input, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
@@ -388,7 +411,8 @@ export class InvoicesService {
       .select(['v.id', 'i.kind as type', 'v.number', 'v.status', 'v.narration', 'v.party_ledger_id as partyLedgerId', 'l.name as party', 'i.party_gstin as partyGstin',
         'i.gst_registration_id as gstRegistrationId', 'i.place_of_supply as placeOfSupply', 'i.inter_state as interState', 'i.reverse_charge as reverseCharge',
         'i.supplier_invoice_no as supplierInvoiceNo', 'i.bill_name as billName', 'i.against_voucher_id as againstVoucherId', 'i.taxable', 'i.cgst', 'i.sgst', 'i.igst', 'i.cess',
-        'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', 'i.print_details as print', ymd('v.date').as('date'),
+        'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', 'i.print_details as print', ymd('v.date').as('date'), 'i.tds_section as tdsSection', 'i.tds_code as tdsCode', 'i.entered',
+        sql<{ id: string; number: string } | null>`(select json_build_object('id', r.id, 'number', r.number) from vouchers r where r.id = i.replaces_voucher_id)`.as('replaces'),
         sql<{ number: string; date: string } | null>`(select json_build_object('number', o.number, 'date', to_char(o.date, 'YYYY-MM-DD')) from vouchers o where o.id = i.against_voucher_id)`.as('against')])
       .where('v.id', '=', id).where('v.company_id', '=', ctx.companyId!).executeTakeFirst();
     if (!i) throw new AppError('NOT_FOUND', 'Not found.', 404);
