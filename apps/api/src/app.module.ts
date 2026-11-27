@@ -9,6 +9,7 @@ import { EnvelopeFilter } from './common/envelope.filter';
 import { EnvelopeInterceptor } from './common/envelope.interceptor';
 import { DatabaseModule } from './db/database';
 import { MastersController } from './masters/masters.controller';
+import { OpeningBillsController } from './masters/opening-bills.controller';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
@@ -21,7 +22,7 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, StockController, InvoicesController, GstController, BankingController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, GstController, BankingController],
   providers: [
     InvoicesService,
     { provide: APP_GUARD, useClass: SessionGuard },

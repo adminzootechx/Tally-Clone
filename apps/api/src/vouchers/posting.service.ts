@@ -81,13 +81,36 @@ export class PostingService {
 
   /** Pending amount of a bill: Dr positive. */
   async billPending(tx: Tx, companyId: string, partyLedgerId: string, billName: string, excludeId?: string) {
-    const { open } = await tx.selectFrom('bill_allocations as ba')
-      .innerJoin('voucher_entries as e', 'e.id', 'ba.entry_id').innerJoin('vouchers as v', 'v.id', 'e.voucher_id')
-      .select(sql<string>`coalesce(sum(ba.amount), 0)`.as('open'))
-      .where('ba.company_id', '=', companyId).where('ba.party_ledger_id', '=', partyLedgerId)
-      .where('ba.bill_name', '=', billName).where('v.status', '=', 'active')
-      .$if(!!excludeId, (q) => q.where('v.id', '<>', excludeId!)).executeTakeFirstOrThrow();
-    return parseMoney(String(open));
+    const { rows } = await sql<{ open: string }>`select coalesce(sum(amount), 0)::text as open from bill_rows
+      where company_id = ${companyId} and party_ledger_id = ${partyLedgerId} and bill_name = ${billName}
+        ${excludeId ? sql`and voucher_id is distinct from ${excludeId}::uuid` : sql``}`.execute(tx);
+    return parseMoney(rows[0].open);
+  }
+
+  /**
+   * After a change, refuses to leave a settlement with nothing to settle: where a bill has settlements, what raised it
+   * (a new bill, an advance or an opening bill) must still be there and be at least as large.
+   */
+  async assertBillsCovered(tx: Tx, companyId: string, refs: { party: string; billName: string }[]) {
+    for (const r of new Map(refs.map((x) => [`${x.party}|${x.billName}`, x])).values()) {
+      const { rows: [x] } = await sql<{ settled: number; origin: string; net: string }>`
+        select count(*) filter (where kind = 'agst_ref')::int as settled,
+          coalesce(sum(amount) filter (where kind in ('new_ref', 'advance')), 0)::text as origin,
+          coalesce(sum(amount) filter (where kind <> 'on_account'), 0)::text as net
+        from bill_rows where company_id = ${companyId} and party_ledger_id = ${r.party} and bill_name = ${r.billName}`.execute(tx);
+      if (!x.settled) continue;
+      const origin = parseMoney(x.origin), net = parseMoney(x.net);
+      // What is left must be on the origin's side and no bigger than it: settlements only ever reduce a bill.
+      if (origin.isZero() || (!net.isZero() && net.isNegative() !== origin.isNegative()) || net.abs().gt(origin.abs())) {
+        throw new AppError('HAS_DEPENDENTS', `Bill ${r.billName} has been settled for more than it would then be. Change or cancel the settlement first.`, 409);
+      }
+    }
+  }
+
+  /** The bills a voucher raises or settles. */
+  private async billRefs(tx: Tx, voucherId: string) {
+    return tx.selectFrom('bill_allocations as b').innerJoin('voucher_entries as e', 'e.id', 'b.entry_id')
+      .select(['b.party_ledger_id as party', 'b.bill_name as billName']).where('e.voucher_id', '=', voucherId).where('b.kind', '<>', 'on_account').execute();
   }
 
   // ---------- create ----------
@@ -161,9 +184,11 @@ export class PostingService {
           number, fy: p.fy, date: input.date, narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
           version: sql`version + 1`, updated_at: sql`now()`,
         }).where('id', '=', id).execute());
+        const had = await this.billRefs(tx, id);
         // Entries are never re-parented (DB trigger): replace them. Bill allocations cascade.
         await tx.deleteFrom('voucher_entries').where('voucher_id', '=', id).execute();
         await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+        await this.assertBillsCovered(tx, companyId, had);
         const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
         await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'alter', before, after });
         return after;
@@ -189,7 +214,9 @@ export class PostingService {
     const before = await this.render(tx, ctx, old);
     await tx.updateTable('vouchers').set({ status: 'cancelled', version: sql`version + 1`, updated_at: sql`now()` })
       .where('id', '=', id).execute();
+    // These checks name what depends on the voucher; the bill check after them catches anything else, such as an adjusted advance.
     for (const check of this.onCancel) await check(tx, ctx, id, replacing);
+    await this.assertBillsCovered(tx, ctx.companyId!, await this.billRefs(tx, id));
     const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
     await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
     return after;

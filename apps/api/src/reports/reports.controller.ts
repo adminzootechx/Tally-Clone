@@ -31,13 +31,13 @@ export class ReportsController {
 
   // voucher.create OR report.view: data entry needs this while entering vouchers.
   @Get('ledgers/:id/open-bills') @Requires('voucher.create', 'report.view')
-  async openBills(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Query('asOf') asOf?: string) {
-    if (!UUID.test(id)) throw notFound();
+  async openBills(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Query('asOf') asOf?: string, @Query('excludeVoucherId') exclude?: string) {
+    if (!UUID.test(id) || (exclude !== undefined && !UUID.test(exclude))) throw notFound();
     const d = asOfOf(asOf);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const l = await tx.selectFrom('ledgers').select('id').where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
       if (!l) throw notFound();
-      return openBillsOfLedger(tx, ctx.companyId!, id, d);
+      return openBillsOfLedger(tx, ctx.companyId!, id, d, exclude);
     });
   }
 

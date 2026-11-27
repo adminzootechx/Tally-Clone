@@ -9,17 +9,16 @@ export interface Bill { billName: string; billDate: string; dueDate: string | nu
 const day = (s: string) => Date.parse(s + 'T00:00:00Z') / 86400000;
 
 /** Open bills (kind new_ref/agst_ref/advance, net <> 0) of the given party ledgers. `amount` is Dr+. */
-async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: string[], asOf: string) {
+async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: string[], asOf: string, excludeVoucherId?: string) {
   if (!ledgerIds.length) return [];
   const { rows } = await sql<{ party: string; bill_name: string; bill_date: string; due_date: string | null; amount: string }>`
     select b.party_ledger_id as party, b.bill_name,
            to_char(min(b.bill_date), 'YYYY-MM-DD') as bill_date,
            to_char(min(b.due_date) filter (where b.kind = 'new_ref'), 'YYYY-MM-DD') as due_date,
            sum(b.amount)::text as amount
-    from bill_allocations b
-      join voucher_entries e on e.id = b.entry_id
-      join vouchers v on v.id = e.voucher_id
-    where b.company_id = ${companyId} and v.status = 'active' and v.date <= ${asOf}::date
+    from bill_rows b
+    where b.company_id = ${companyId} and b.posted_on <= ${asOf}::date
+      ${excludeVoucherId ? sql`and b.voucher_id is distinct from ${excludeVoucherId}::uuid` : sql``}
       and b.kind in ('new_ref', 'agst_ref', 'advance')
       and b.party_ledger_id in (${sql.join(ledgerIds)})
     group by 1, 2 having sum(b.amount) <> 0
@@ -34,8 +33,8 @@ async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: stri
   }));
 }
 
-export const openBillsOfLedger = async (tx: Transaction<DB>, companyId: string, ledgerId: string, asOf: string) =>
-  (await openBills(tx, companyId, [ledgerId], asOf)).map((r) => r.bill);
+export const openBillsOfLedger = async (tx: Transaction<DB>, companyId: string, ledgerId: string, asOf: string, excludeVoucherId?: string) =>
+  (await openBills(tx, companyId, [ledgerId], asOf, excludeVoucherId)).map((r) => r.bill);
 
 const bucketOf = (b: Bill) =>
   !b.dueDate || b.overdueDays === 0 ? 'notDue' : b.overdueDays <= 30 ? 'd1_30' : b.overdueDays <= 90 ? 'd31_90' : 'd90Plus';

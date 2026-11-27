@@ -219,6 +219,9 @@ export class MastersController {
       // A ledger moved out of the debtors loses its limit with the move.
       const leaving = group.behaves_as !== 'sundry_debtor' && f.creditLimit === undefined;
       check(group, opening, billwise, f.creditLimit);
+      if (!billwise && (await sql`select 1 from opening_bills where ledger_id = ${id} limit 1`.execute(tx)).rows.length) {
+        throw new AppError('LEDGER_HAS_OPENING_BILLS', 'Remove the opening bills before turning off bill-by-bill.', 409, 'billwise');
+      }
       const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise };
       if (name !== undefined) set.name = name;
       if (b?.active !== undefined) set.active = b.active;
@@ -250,6 +253,7 @@ export class MastersController {
         select 1 as x where exists (select 1 from voucher_entries where ledger_id = ${id})
           or exists (select 1 from vouchers where party_ledger_id = ${id})
           or exists (select 1 from bill_allocations where party_ledger_id = ${id})
+          or exists (select 1 from opening_bills where ledger_id = ${id})
           or exists (select 1 from gst_tax_ledgers where ledger_id = ${id})
           or exists (select 1 from invoice_lines where ledger_id = ${id})`.execute(tx);
       if (used.rows.length) throw new AppError('LEDGER_IN_USE', 'This ledger has vouchers. Mark it inactive instead.', 409);
