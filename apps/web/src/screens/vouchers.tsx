@@ -22,28 +22,54 @@ export function VoucherList() {
   );
 }
 
-interface Line { ledgerId: string; dr: string; cr: string; bill: string; billNew: string }
-const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bill: '', billNew: '' });
+/** One bill reference of a line. A blank amount takes whatever the line has left. */
+interface Alloc { kind: 'agst_ref' | 'new_ref' | 'advance' | 'on_account'; billName: string; amount: string; dueDate?: string | null }
+interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; chequeNo: string; chequeDate: string; narration: string }
+const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], chequeNo: '', chequeDate: '', narration: '' });
 const dec = (s: string) => { try { return parseMoney(s || '0'); } catch { return null; } };
+const pendingOf = (b: any): string => (Number(b.pending.dr) ? b.pending.dr : b.pending.cr);
 
-export function VoucherEntry({ base: kind, id }: { base: string; id?: string }) {
+/** What each bill reference comes to, and what of the line is left over. null while an amount can't be read. */
+function allocate(l: Line) {
+  const total = dec(l.dr || l.cr);
+  const typed = l.bills.map((b) => (b.amount ? dec(b.amount) : null));
+  if (!total || l.bills.some((b, i) => b.amount && !typed[i])) return null;
+  const used = typed.reduce<ReturnType<typeof parseMoney>>((a, x) => (x ? a.plus(x) : a), parseMoney('0'));
+  const open = l.bills.filter((b) => !b.amount).length;
+  const spare = total.minus(used);
+  const amounts = typed.map((x) => x ?? (open === 1 && spare.gt(0) ? spare : parseMoney('0')));
+  const left = total.minus(amounts.reduce((a, x) => a.plus(x), parseMoney('0')));
+  return { amounts, left, spare, complete: amounts.every((x) => x.gt(0)) && !left.isNegative() };
+}
+
+export function VoucherEntry({ base: kind, id, edit }: { base: string; id?: string; edit?: boolean }) {
   const { base, types, go, reloadMasters, can } = useApp();
   const old = useGet<any>(id ? `${base}/vouchers/${id}` : null);
   const type = id ? types.find((t) => t.id === old.data?.voucherTypeId) : types.find((t) => t.baseType === kind);
   useEffect(() => {
     if (type && ['sales', 'purchase', 'credit_note', 'debit_note'].includes(type.baseType)) go(`/${type.baseType === 'sales' || type.baseType === 'credit_note' ? 'sales' : 'purchases'}/${id}`);
   }, [type, id, go]);
-  if (id) return <Load q={old}>{(v) => <Show v={v} typeName={type?.name ?? 'Voucher'} reload={old.reload} canCancel={can('voucher.cancel')} onGone={() => { reloadMasters(); old.reload(); }} />}</Load>;
+  const editable = can('voucher.alter_any') || can('voucher.alter_own');
+  if (id) {
+    return <Load q={old}>{(v) => (edit && editable && type && v.status === 'active' && v.source === 'ui'
+      ? <Entry key={id} kind={type.baseType} typeId={type.id} was={v} onSaved={() => { reloadMasters(); go('/vouchers/' + id); }} />
+      : <Show v={v} typeName={type?.name ?? 'Voucher'} canEdit={editable && v.source === 'ui'} canCancel={can('voucher.cancel')} onGone={() => { reloadMasters(); old.reload(); }} />)}</Load>;
+  }
   if (!type || !NAMES[kind]) return <Msg kind="bad">Choose a voucher type.</Msg>;
   return <Entry key={kind} kind={kind} typeId={type.id} onSaved={(v) => { reloadMasters(); go('/vouchers/' + v.id); }} />;
 }
 
-function Entry({ kind, typeId, onSaved }: { kind: string; typeId: string; onSaved: (v: any) => void }) {
+function Entry({ kind, typeId, was, onSaved }: { kind: string; typeId: string; was?: any; onSaved: (v: any) => void }) {
   const { base, ledgers, groupOf, can, reloadMasters } = useApp();
-  const [date, setDate] = useState(today()), [narration, setNarr] = useState('');
-  const [lines, setLines] = useState<Line[]>([blank(), blank()]);
+  const [date, setDate] = useState<string>(was?.date ?? today()), [narration, setNarr] = useState<string>(was?.narration ?? '');
+  const [lines, setLines] = useState<Line[]>(() => (was ? was.lines.map((l: any): Line => ({
+    ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
+    // The unnamed remainder on account is worked out again from the line.
+    bills: l.bills.filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName, amount: b.amount, dueDate: b.dueDate })),
+  })) : [blank(), blank()]));
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false), [done, setDone] = useState('');
   const [bills, setBills] = useState<Record<string, any[]>>({}), [create, setCreate] = useState<{ i: number; name: string } | null>(null);
+  const [saved, setSaved] = useState(0);
   const key = useRef(crypto.randomUUID());
   const all = useLedgerOpts();
   const cashBank = useLedgerOpts(useCallback((_l: any, g: any) => g?.behavesAs === 'bank' || g?.behavesAs === 'cash', []));
@@ -52,36 +78,67 @@ function Entry({ kind, typeId, onSaved }: { kind: string; typeId: string; onSave
   const side = (f: 'dr' | 'cr') => lines.reduce<ReturnType<typeof parseMoney> | null>((a, l) => { const d = dec(l[f]); return a && d ? a.plus(d) : null; }, parseMoney('0'));
   const dr = side('dr'), cr = side('cr');
   const diff = dr && cr ? dr.minus(cr) : null;
-  const ok = !!diff && diff.isZero() && !!dr && dr.gt(0) && lines.filter((l) => l.ledgerId && (l.dr || l.cr)).length >= 2;
+  const used = lines.filter((l) => l.ledgerId && (l.dr || l.cr));
+  const ok = !!diff && diff.isZero() && !!dr && dr.gt(0) && used.length >= 2 && used.every((l) => !l.bills.length || allocate(l)?.complete);
+
+  // Open bills of each bill-wise party on the voucher, as they stood without this voucher.
+  const parties = [...new Set(lines.map((l) => l.ledgerId).filter((x) => led(x)?.billwise))].sort().join(',');
+  useEffect(() => {
+    let live = true;
+    for (const p of parties ? parties.split(',') : []) {
+      get<any[]>(`${base}/ledgers/${p}/open-bills?asOf=${date}${was ? `&excludeVoucherId=${was.id}` : ''}`).then((b) => live && setBills((x) => ({ ...x, [p]: b })), () => undefined);
+    }
+    return () => { live = false; };
+  }, [parties, date, base, was, saved]);
 
   const pickLedger = (i: number, ledgerId: string) => {
     // The first free amount box is filled with what is still needed to balance.
     const need = diff && !lines[i].dr && !lines[i].cr && !diff.isZero() ? (diff.gt(0) ? { cr: toMoneyString(diff) } : { dr: toMoneyString(diff.neg()) }) : {};
-    set(i, { ledgerId, bill: '', billNew: '', ...need });
-    if (led(ledgerId)?.billwise && !bills[ledgerId]) get<any[]>(`${base}/ledgers/${ledgerId}/open-bills?asOf=${date}`).then((b) => setBills((x) => ({ ...x, [ledgerId]: b })), () => undefined);
+    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], chequeNo: '', chequeDate: '' }), ...need });
     if (i === lines.length - 1) setLines((ls) => [...ls, blank()]);
   };
+  const setBill = (i: number, k: number, p: Partial<Alloc>) => set(i, { bills: lines[i].bills.map((b, j) => (j === k ? { ...b, ...p } : b)) });
+  /** Picking an open bill on an empty line fills the line with what is pending. */
+  const pickBill = (i: number, k: number, value: string) => {
+    const l = lines[i];
+    if (!value.startsWith('a:')) { setBill(i, k, { kind: value as Alloc['kind'], billName: '', dueDate: undefined }); return; }
+    const b = (bills[l.ledgerId] ?? []).find((x) => x.billName === value.slice(2));
+    const fill = b && !l.dr && !l.cr && l.bills.length === 1 ? (Number(b.pending.dr) ? { cr: b.pending.dr } : { dr: b.pending.cr }) : {};
+    // Never more than is pending: a bigger line leaves the rest for another bill or on account.
+    const spare = allocate({ ...l, bills: l.bills.filter((_, j) => j !== k) })?.left;
+    const amount = b && spare && spare.gt(0) ? toMoneyString(spare.lt(parseMoney(pendingOf(b))) ? spare : parseMoney(pendingOf(b))) : '';
+    set(i, { ...fill, bills: l.bills.map((x, j) => (j === k ? { kind: 'agst_ref', billName: value.slice(2), amount } : x)) });
+  };
+
+  const body = () => ({
+    voucherTypeId: typeId, date, narration: narration || undefined, ...(was?.partyLedgerId ? { partyLedgerId: was.partyLedgerId } : {}),
+    lines: used.map((l) => {
+      const a = l.bills.length ? allocate(l)! : null;
+      const refs = a ? [
+        ...l.bills.map((b, k) => ({ kind: b.kind, billName: b.billName.trim() || undefined, dueDate: b.dueDate || undefined, amount: toMoneyString(a.amounts[k]) })),
+        ...(a.left.gt(0) ? [{ kind: 'on_account', amount: toMoneyString(a.left) }] : []),
+      ] : undefined;
+      return {
+        ledgerId: l.ledgerId, ...(l.dr ? { dr: l.dr } : { cr: l.cr }), ...(refs ? { bills: refs } : {}),
+        narration: l.narration || undefined, instrumentNo: l.chequeNo.trim() || undefined, instrumentDate: l.chequeDate || undefined,
+      };
+    }),
+  });
   const save = async (again: boolean) => {
     if (!ok || busy) return;
     setBusy(true); setErr(null);
     try {
-      const v = await post(`${base}/vouchers`, {
-        voucherTypeId: typeId, date, narration: narration || undefined,
-        lines: lines.filter((l) => l.ledgerId && (l.dr || l.cr)).map((l) => {
-          const amount = l.dr || l.cr;
-          const bs = !l.bill ? undefined : l.bill === 'new' ? [{ kind: 'new_ref', billName: l.billNew, amount }] : l.bill === 'advance' ? [{ kind: 'advance', billName: l.billNew, amount }] : [{ kind: 'agst_ref', billName: l.bill, amount }];
-          return { ledgerId: l.ledgerId, ...(l.dr ? { dr: l.dr } : { cr: l.cr }), ...(bs ? { bills: bs } : {}) };
-        }),
-      }, key.current);
+      const v = was ? await call('PUT', `${base}/vouchers/${was.id}`, body(), { 'If-Match': String(was.version) }) : await post(`${base}/vouchers`, body(), key.current);
       key.current = crypto.randomUUID();
-      if (again) { setLines([blank(), blank()]); setNarr(''); setDone(`${v.number} saved.`); setBills({}); reloadMasters(); document.querySelector<HTMLElement>('form input[type=date]')?.focus(); } else onSaved(v);
+      if (again) { setLines([blank(), blank()]); setNarr(''); setDone(`${v.number} saved.`); setBills({}); setSaved((n) => n + 1); reloadMasters(); document.querySelector<HTMLElement>('form input[type=date]')?.focus(); } else onSaved(v);
     } catch (e) { setErr(e as ApiError); }
     setBusy(false);
   };
   useEffect(() => { document.querySelector<HTMLElement>('form input[type=date]')?.focus(); }, []);
   const m = /^lines\[(\d+)\]/.exec(err?.field ?? '');
   return (
-    <Page title={`New ${NAMES[kind][0].toLowerCase()}`} actions={<div className="seg" role="group" aria-label="Voucher type">{Object.entries(NAMES).map(([k, [t, f]]) => <a key={k} href={'#/vouchers/new/' + k} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{f}</span></a>)}</div>}>
+    <Page title={was ? `Edit ${was.number}` : `New ${NAMES[kind][0].toLowerCase()}`}
+      actions={was ? <a className="btn" href={'#/vouchers/' + was.id}>Discard changes</a> : <div className="seg" role="group" aria-label="Voucher type">{Object.entries(NAMES).map(([k, [t, f]]) => <a key={k} href={'#/vouchers/new/' + k} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{f}</span></a>)}</div>}>
       <form className="sched" onKeyDown={entryKeys(() => save(false))} onSubmit={(e) => { e.preventDefault(); save(false); }}>
         <div className="grid" style={{ padding: 18 }}>
           <Text label="Date" type="date" value={date} set={setDate} error={err?.field === 'date' ? err.message : undefined} />
@@ -90,27 +147,44 @@ function Entry({ kind, typeId, onSaved }: { kind: string; typeId: string; onSave
         {err && err.field !== 'date' && <div style={{ padding: '0 18px 14px' }}><Msg kind="bad">{err.message}</Msg></div>}
         {done && !err && <div style={{ padding: '0 18px 14px' }}><Msg kind="good">{done}</Msg></div>}
         <div className="tw" style={{ borderRadius: 0 }}><table className="lines">
-          <thead><tr><th style={{ width: '40%' }}>Ledger</th><th style={{ width: '22%' }}>Bill</th><th className="num">Debit</th><th className="num">Credit</th><th><span className="sr">Remove</span></th></tr></thead>
+          <thead><tr><th style={{ width: '56%' }}>Ledger</th><th className="num">Debit</th><th className="num">Credit</th><th><span className="sr">Remove</span></th></tr></thead>
           <tbody>{lines.map((l, i) => {
             const L = led(l.ledgerId), open = bills[l.ledgerId] ?? [], bad = m && Number(m[1]) === i;
-            return (
+            const bank = !!L && groupOf(L)?.behavesAs === 'bank', a = L?.billwise ? allocate(l) : null;
+            return [
               <tr key={i}>
                 <td className="wide" data-l="Ledger"><Combo label={`Ledger, line ${i + 1}`} value={l.ledgerId} options={kind === 'contra' ? cashBank : all} invalid={!!bad} onPick={(x) => pickLedger(i, x)} onCreate={can('masters.manage') ? (name) => setCreate({ i, name }) : undefined} />
                   {L && <span className="hint">{groupOf(L)?.name}</span>}</td>
-                <td className="wide" data-l={L?.billwise ? 'Bill' : undefined}>{L?.billwise && <>
-                  <select className="in" aria-label={`Bill, line ${i + 1}`} value={l.bill} onChange={(e) => { const b = open.find((x) => x.billName === e.target.value); set(i, { bill: e.target.value, ...(b && !l.dr && !l.cr ? (Number(b.pending.dr) ? { cr: b.pending.dr } : { dr: b.pending.cr }) : {}) }); }}>
-                    <option value="">On account</option>{open.map((b) => <option key={b.billName} value={b.billName}>{b.billName}, {Number(b.pending.dr) ? inr(b.pending.dr) : inr(b.pending.cr)} pending</option>)}<option value="new">New bill…</option><option value="advance">Advance…</option></select>
-                  {(l.bill === 'new' || l.bill === 'advance') && <input className="in" style={{ marginTop: 6 }} aria-label="Bill name" placeholder="Bill number" value={l.billNew} onChange={(e) => set(i, { billNew: e.target.value })} />}</>}</td>
                 <td data-l="Debit"><input className="in num" inputMode="decimal" aria-label={`Debit, line ${i + 1}`} aria-invalid={dec(l.dr) === null} value={l.dr} onChange={(e) => set(i, { dr: e.target.value, cr: e.target.value ? '' : l.cr })} /></td>
                 <td data-l="Credit"><input className="in num" inputMode="decimal" aria-label={`Credit, line ${i + 1}`} aria-invalid={dec(l.cr) === null} value={l.cr} onChange={(e) => set(i, { cr: e.target.value, dr: e.target.value ? '' : l.dr })} /></td>
                 <td className="wide">{lines.length > 2 && <button type="button" className="btn plain icon" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}><Trash2 size={17} /></button>}</td>
-              </tr>);
+              </tr>,
+              (bank || L?.billwise) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
+                {bank && <div className="alloc"><input className="in" aria-label={`Cheque or reference number, line ${i + 1}`} placeholder="Cheque or reference number" maxLength={50} value={l.chequeNo} onChange={(e) => set(i, { chequeNo: e.target.value })} />
+                  <input className="in" type="date" aria-label={`Cheque or reference date, line ${i + 1}`} value={l.chequeDate} onChange={(e) => set(i, { chequeDate: e.target.value })} /></div>}
+                {L?.billwise && <>
+                  {l.bills.map((b, k) => <div className="alloc" key={k}>
+                    <select className="in" aria-label={`Bill ${k + 1}, line ${i + 1}`} value={b.kind === 'agst_ref' ? 'a:' + b.billName : b.kind} onChange={(e) => pickBill(i, k, e.target.value)}>
+                      {b.kind === 'agst_ref' && !open.some((x) => x.billName === b.billName) && <option value={'a:' + b.billName}>{b.billName || 'Choose a bill'}</option>}
+                      {open.map((x) => <option key={x.billName} value={'a:' + x.billName}>Against {x.billName}, {inr(pendingOf(x))} pending</option>)}
+                      <option value="new_ref">New bill</option><option value="advance">Advance</option><option value="on_account">On account</option></select>
+                    {b.kind !== 'agst_ref' && b.kind !== 'on_account' ? <input className="in" aria-label={`Bill number ${k + 1}, line ${i + 1}`} placeholder="Bill number" maxLength={100} value={b.billName} onChange={(e) => setBill(i, k, { billName: e.target.value })} /> : <span />}
+                    <input className="in num" inputMode="decimal" aria-label={`Bill amount ${k + 1}, line ${i + 1}`} placeholder={a && !b.amount && a.spare.gt(0) ? toMoneyString(a.spare) : 'Amount'} value={b.amount} onChange={(e) => setBill(i, k, { amount: e.target.value })} />
+                    <button type="button" className="btn plain icon" aria-label={`Remove bill ${k + 1} from line ${i + 1}`} onClick={() => set(i, { bills: l.bills.filter((_, j) => j !== k) })}><Trash2 size={16} /></button>
+                  </div>)}
+                  <div className="row" style={{ gap: 12 }}>
+                    <button type="button" className="btn plain" onClick={() => set(i, { bills: [...l.bills, open.some((x) => !l.bills.some((b) => b.billName === x.billName)) ? { kind: 'agst_ref', billName: '', amount: '' } : { kind: 'new_ref', billName: '', amount: '' }] })}><Plus size={16} aria-hidden /> {l.bills.length ? 'Another bill' : 'Set against bills'}</button>
+                    <span className="hint" role="status">{!a ? '' : a.left.isNegative() ? `Bills exceed the line by ${formatINR(a.left.abs())}` : !l.bills.length ? 'All on account' : a.left.gt(0) && a.complete ? `${formatINR(a.left)} stays on account` : !a.complete ? 'Give each bill an amount' : 'Fully set against bills'}</span>
+                  </div>
+                </>}
+              </td></tr>,
+            ];
           })}</tbody>
         </table></div>
         <div className="bar">
           <div className="row"><button type="button" className="btn" onClick={() => setLines((ls) => [...ls, blank()])}><Plus size={17} aria-hidden /> Add line</button>
             <span className={`bal ${diff?.isZero() && dr?.gt(0) ? 'y' : 'n'}`} role="status">{diff === null ? 'Check the amounts' : diff.isZero() ? (dr!.gt(0) ? <><Check size={17} aria-hidden /> Balanced at {inr(toMoneyString(dr!))}</> : 'Enter amounts') : `${diff.gt(0) ? 'Credit' : 'Debit'} ${formatINR(diff.abs())} more to balance`}</span></div>
-          <div className="row"><button type="button" className="btn" disabled={!ok || busy} onClick={() => save(true)}>Save and new</button><button className="btn pri" data-next disabled={!ok || busy}>Save voucher <span className="kbd desk">Ctrl S</span></button></div>
+          <div className="row">{!was && <button type="button" className="btn" disabled={!ok || busy} onClick={() => save(true)}>Save and new</button>}<button className="btn pri" data-next disabled={!ok || busy}>{was ? 'Save changes' : 'Save voucher'} <span className="kbd desk">Ctrl S</span></button></div>
         </div>
       </form>
       {create && <NewLedger name={create.name} onClose={() => setCreate(null)} onDone={(l) => { reloadMasters(); set(create.i, { ledgerId: l.id }); setCreate(null); }} />}
@@ -118,13 +192,13 @@ function Entry({ kind, typeId, onSaved }: { kind: string; typeId: string; onSave
   );
 }
 
-function Show({ v, typeName, canCancel, onGone }: { v: any; typeName: string; reload: () => void; canCancel: boolean; onGone: () => void }) {
+function Show({ v, typeName, canEdit, canCancel, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; onGone: () => void }) {
   const { base } = useApp();
   return (
     <Page title={`${typeName} ${v.number}`} lead={<>{nice(v.date)}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
-      actions={<><button className="btn" onClick={() => print()}>Print</button>{canCancel && v.status === 'active' && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
+      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && v.status === 'active' && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canCancel && v.status === 'active' && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => b.billName).join(', ')}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
+        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.instrumentNo && <div className="muted">Ref {l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>

@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useMemo, useRef, useState } from 'react';
 import { ApiError, call, get, nice, post, today, useGet } from '../api';
+import { formatINR, parseMoney } from '@bahi/shared';
 import { Area, Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
 import { STATES } from '@bahi/shared';
 
@@ -86,15 +87,62 @@ function PartyDetails({ l, onClose, onDone }: { l: any; onClose: () => void; onD
   );
 }
 
+/** Bills still unpaid on the day the books began. */
+function OpeningBills({ l, onClose, onDone }: { l: any; onClose: () => void; onDone: () => void }) {
+  const { base, company } = useApp();
+  const q = useGet<any>(`${base}/ledgers/${l.id}/opening-bills`);
+  return (
+    <Dialog title={`Opening bills of ${l.name}`} onClose={onClose}>
+      <Load q={q}>{(x) => <OpeningForm l={l} was={x} booksFrom={company.booksFrom} onClose={onClose} onDone={onDone} />}</Load>
+    </Dialog>
+  );
+}
+function OpeningForm({ l, was, booksFrom, onClose, onDone }: { l: any; was: any; booksFrom: string | null; onClose: () => void; onDone: () => void }) {
+  const { base } = useApp();
+  const usual = Number(was.opening.cr) ? 'cr' : 'dr';
+  const empty = () => ({ billName: '', billDate: booksFrom ?? today(), dueDate: '', amount: '', side: usual });
+  const [rows, setRows] = useState<ReturnType<typeof empty>[]>(() => (was.bills.length ? was.bills.map((b: any) => ({ billName: b.billName, billDate: b.billDate, dueDate: b.dueDate ?? '', amount: b.dr || b.cr, side: b.cr ? 'cr' : 'dr' })) : [empty()]));
+  const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
+  const set = (i: number, p: Partial<ReturnType<typeof empty>>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const used = rows.filter((r) => r.billName.trim() || r.amount);
+  const money = (v: string) => { try { return parseMoney(v || '0'); } catch { return parseMoney('0'); } };
+  // Signed with debit positive, like the ledger.
+  const opening = money(was.opening.dr).minus(money(was.opening.cr));
+  const left = used.reduce((a, r) => (r.side === 'dr' ? a.minus(money(r.amount)) : a.plus(money(r.amount))), opening);
+  const show = (d: typeof left) => (d.isZero() ? formatINR(d) : `${d.isNegative() ? 'Cr' : 'Dr'} ${formatINR(d.abs())}`);
+  const save = async (ev: FormEvent) => {
+    ev.preventDefault(); setBusy(true); setErr(null);
+    try { await call('PUT', `${base}/ledgers/${l.id}/opening-bills`, { bills: used.map((r) => ({ billName: r.billName, billDate: r.billDate, dueDate: r.dueDate || undefined, [r.side]: r.amount })) }); onDone(); } catch (x) { setErr(x as ApiError); setBusy(false); }
+  };
+  const at = /^bills\[(\d+)\]/.exec(err?.field ?? '');
+  return (
+    <form style={{ display: 'grid', gap: 14 }} onSubmit={save} noValidate>
+      <p className="hint">Opening balance {show(opening)}. Not broken into bills: {show(left)}. That part stays on account.</p>
+      {err && <Msg kind="bad">{at ? `Row ${Number(at[1]) + 1}: ` : ''}{err.message}</Msg>}
+      {rows.map((r, i) => <div className="grid" key={i} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', borderBottom: '1px solid var(--rule-soft)', paddingBottom: 12 }}>
+        <Text label="Bill number" value={r.billName} set={(v) => set(i, { billName: v })} maxLength={100} />
+        <Text label="Bill date" type="date" value={r.billDate} set={(v) => set(i, { billDate: v })} />
+        <Text label="Due date" type="date" value={r.dueDate} set={(v) => set(i, { dueDate: v })} />
+        <Text label="Amount" inputMode="decimal" value={r.amount} set={(v) => set(i, { amount: v })} />
+        <Select label="Side" value={r.side} set={(v) => set(i, { side: v })} options={[['dr', 'Debit'], ['cr', 'Credit']]} />
+        <div style={{ alignSelf: 'end' }}><button type="button" className="btn plain icon" aria-label={`Remove bill ${i + 1}`} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}><Trash2 size={17} /></button></div>
+      </div>)}
+      <div className="row" style={{ justifyContent: 'space-between' }}><button type="button" className="btn" onClick={() => setRows((rs) => [...rs, empty()])}><Plus size={17} aria-hidden /> Add bill</button>
+        <div className="row"><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" disabled={busy}>Save opening bills</button></div></div>
+    </form>
+  );
+}
+
 export function Statement({ id }: { id: string }) {
   const { base, ledgers, groupOf, go, can, reloadMasters } = useApp();
-  const [edit, setEdit] = useState(false);
+  const [edit, setEdit] = useState(false), [opening, setOpening] = useState(false);
   const [from, setFrom] = useState(useFyStart()), [to, setTo] = useState(today());
   const l = ledgers.find((x) => x.id === id);
   const q = useGet<any>(from && to && from <= to ? `${base}/ledgers/${id}/statement?from=${from}&to=${to}` : null);
   if (!l) return <Msg kind="bad">This ledger doesn't exist in this company.</Msg>;
   return (
-    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<>{can('masters.manage') && ['sundry_debtor', 'sundry_creditor'].includes(groupOf(l)?.behavesAs ?? '') && <button className="btn" onClick={() => setEdit(true)}>Edit details</button>}<button className="btn" onClick={() => print()}>Print</button></>}>
+    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<>{can('masters.manage') && ['sundry_debtor', 'sundry_creditor'].includes(groupOf(l)?.behavesAs ?? '') && <button className="btn" onClick={() => setEdit(true)}>Edit details</button>}{can('masters.manage') && (l as any).billwise && <button className="btn" onClick={() => setOpening(true)}>Opening bills</button>}<button className="btn" onClick={() => print()}>Print</button></>}>
+      {opening && <OpeningBills l={l} onClose={() => setOpening(false)} onDone={() => { setOpening(false); reloadMasters(); }} />}
       {edit && <PartyDetails l={l} onClose={() => setEdit(false)} onDone={() => { reloadMasters(); setEdit(false); }} />}
       <div className="grid" style={{ maxWidth: 460 }}><Text label="From" type="date" value={from} set={setFrom} /><Text label="To" type="date" value={to} set={setTo} error={from > to ? 'To must be after From.' : undefined} /></div>
       <div className="sched"><Load q={q}>{(x) => <div className="tw"><table>

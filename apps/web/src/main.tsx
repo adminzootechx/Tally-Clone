@@ -95,14 +95,14 @@ function Workspace({ me, co, pick, reloadMe }: { me: Me; co: Company; pick: (id:
         {ctx ? <App value={ctx}><Screen hash={hash} onCompany={(id) => { reloadMe(); pick(id); }} />{find && <Find onClose={() => setFind(false)} nav={nav} />}</App>
           : [ledgers, groups, items, regs, types, company].some((q) => q.error) ? <Msg kind="bad">{ledgers.error ?? groups.error ?? items.error ?? regs.error ?? types.error ?? company.error} <button className="btn plain" onClick={reloadMasters}>Try again</button></Msg> : <Skeleton />}
       </main>
-      {ctx && can('voucher.create') && !hash.includes('/new') && <a className="btn pri fab" href="#/vouchers/new/payment"><Plus size={20} aria-hidden /> New voucher</a>}
+      {ctx && can('voucher.create') && !/\/(new|edit|correct)\b/.test(hash) && <a className="btn pri fab" href="#/vouchers/new/payment"><Plus size={20} aria-hidden /> New voucher</a>}
     </>
   );
 }
 
 function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => void }) {
   const [, a = '', b = '', c = ''] = hash.split('/');
-  if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b} base="" id={b} /> : <VoucherList />;
+  if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b + c} base="" id={b} edit={c === 'edit'} /> : <VoucherList />;
   if (a === 'sales' || a === 'purchases') {
     const kinds = a === 'sales' ? (['sales', 'credit_note'] as const) : (['purchase', 'debit_note'] as const);
     if (b === 'correct' && c) return <Invoice key={'fix' + c} kind={kinds[0]} correct={c} />;
