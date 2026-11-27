@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import { isExport, isZeroRated, SupplyType } from './gst';
 
 export interface GstLine {
   hsn: string | null; unit: string | null; qty: string | null; rate: string;
@@ -7,6 +8,8 @@ export interface GstLine {
 export interface GstDoc {
   kind: 'sales' | 'credit_note' | 'purchase' | 'debit_note'; series: string; number: string; date: string; cancelled: boolean;
   partyGstin: string | null; pos: string; interState: boolean; reverseCharge: boolean; total: string;
+  /** Left out means an ordinary sale or purchase. */
+  supplyType?: SupplyType;
   /** For a credit note: the invoice it adjusts. */
   original?: { total: string; interState: boolean; date: string } | null;
   lines: GstLine[];
@@ -36,9 +39,10 @@ const UQC: Record<string, string> = {
 /** Unit Quantity Code for the HSN summary; anything unknown (carat, hour) is OTH. */
 export const uqc = (unit: string | null) => UQC[(unit ?? '').trim().toLowerCase()] ?? 'OTH';
 
-function items(lines: GstLine[], inter: boolean) {
+const INV_TYPE: Record<SupplyType, string> = { regular: 'R', sez_wp: 'SEWP', sez_wop: 'SEWOP', deemed_export: 'DE', export_wp: 'R', export_wop: 'R' };
+function items(lines: GstLine[], inter: boolean, all = false) {
   const m = new Map<string, Sum>();
-  for (const l of lines) if (taxed(l)) m.set(rateKey(l.rate), add(m.get(rateKey(l.rate)) ?? zero(), l));
+  for (const l of lines) if (all || taxed(l)) m.set(rateKey(l.rate), add(m.get(rateKey(l.rate)) ?? zero(), l));
   return [...m].sort((a, b) => Number(a[0]) - Number(b[0])).map(([rt, s], i) => ({
     num: i + 1, itm_det: { txval: n(s.taxable), rt: Number(rt), ...(inter ? { iamt: n(s.igst) } : { camt: n(s.cgst), samt: n(s.sgst) }), csamt: n(s.cess) },
   }));
@@ -52,6 +56,7 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
   const out = docs.filter((d) => d.kind === 'sales' || d.kind === 'credit_note').sort((a, b) => a.date.localeCompare(b.date) || lastNum(a.number) - lastNum(b.number));
   const warnings: string[] = [];
   const b2b = new Map<string, object[]>(), cdnr = new Map<string, object[]>(), b2cl = new Map<string, object[]>(), cdnur: object[] = [];
+  const exp = new Map<string, object[]>();
   const b2cs = new Map<string, Sum>(), nil = new Map<string, Decimal>(), hsn = new Map<string, Sum & { qty: Decimal }>();
   const sec = new Map<string, { count: number; s: Sum }>();
   const tally = (name: string, k: number, lines: GstLine[]) => {
@@ -63,7 +68,10 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
   let noHsn = 0;
   for (const d of out.filter((x) => !x.cancelled)) {
     const cn = d.kind === 'credit_note', k = cn ? -1 : 1, reg = !!d.partyGstin, inter = d.interState;
-    const rated = d.lines.filter(taxed), free = d.lines.filter((l) => !taxed(l));
+    const type = d.supplyType ?? 'regular';
+    // A zero-rated invoice is reported whole in its own table or against the SEZ buyer, never as nil-rated.
+    const zeroRated = isZeroRated(type);
+    const rated = zeroRated ? d.lines : d.lines.filter(taxed), free = zeroRated ? [] : d.lines.filter((l) => !taxed(l));
     for (const l of free) {
       const t = `${inter ? 'INTR' : 'INTRA'}${reg ? 'B2B' : 'B2C'}`;
       nil.set(t, (nil.get(t) ?? new Decimal(0)).plus(new Decimal(l.taxable).times(k)));
@@ -79,8 +87,17 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
       hsn.set(key, row);
     }
     if (!rated.length) continue;
-    const head = { pos: d.pos, rchrg: d.reverseCharge ? 'Y' : 'N', inv_typ: 'R', itms: items(rated, inter) };
-    if (reg && !cn) {
+    const head = { pos: d.pos, rchrg: d.reverseCharge ? 'Y' : 'N', inv_typ: INV_TYPE[type], itms: items(rated, inter, zeroRated) };
+    if (isExport(type)) {
+      const with_ = type === 'export_wp' ? 'WPAY' : 'WOPAY';
+      if (cn) {
+        cdnur.push({ typ: type === 'export_wp' ? 'EXPWP' : 'EXPWOP', ntty: 'C', nt_num: d.number, nt_dt: idt(d.date), val: value(d), itms: items(rated, true, true) });
+        tally('cdnur', k, rated);
+      } else {
+        exp.set(with_, [...(exp.get(with_) ?? []), { inum: d.number, idt: idt(d.date), val: value(d), itms: items(rated, true, true).map(({ itm_det: x }) => ({ rt: x.rt, txval: x.txval, iamt: 'iamt' in x ? x.iamt : 0, csamt: x.csamt })) }]);
+        tally('exp', k, rated);
+      }
+    } else if (reg && !cn) {
       b2b.set(d.partyGstin!, [...(b2b.get(d.partyGstin!) ?? []), { inum: d.number, idt: idt(d.date), val: value(d), ...head }]);
       tally('b2b', k, rated);
     } else if (reg) {
@@ -113,6 +130,7 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
   });
   if (cdnr.size) json.cdnr = [...cdnr].map(([ctin, nt]) => ({ ctin, nt }));
   if (cdnur.length) json.cdnur = cdnur;
+  if (exp.size) json.exp = [...exp].sort((a, b) => b[0].localeCompare(a[0])).map(([exp_typ, inv]) => ({ exp_typ, inv }));
   if (nil.size) json.nil = { inv: [...nil].map(([sply_ty, v]) => ({ sply_ty, nil_amt: n(v), expt_amt: 0, ngsup_amt: 0 })) };
   const hsnRows = (which: string) => [...hsn].filter(([k]) => which === 'all' || k.startsWith(which + '|')).map(([key, r], i) => {
     const [, code, u, rt] = key.split('|');
@@ -158,7 +176,7 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
   }
   const LABEL: Record<string, string> = {
     b2b: '4A  Sales to registered buyers', b2cl: '5  Large inter-state sales to unregistered buyers', b2cs: '7  Other sales to unregistered buyers',
-    cdnr: '9B  Credit notes to registered buyers', cdnur: '9B  Credit notes on large inter-state sales', nil: '8  Nil-rated sales',
+    exp: '6A  Exports', cdnr: '9B  Credit notes to registered buyers', cdnur: '9B  Credit notes on exports and large inter-state sales', nil: '8  Nil-rated sales',
   };
   const summary: SectionRow[] = Object.keys(LABEL).filter((k) => sec.has(k)).map((k) => {
     const { count, s } = sec.get(k)!;
@@ -172,13 +190,14 @@ export function gstr1(gstin: string, month: string, docs: GstDoc[]) {
  * is shown in 4A and reversed in 4B(1), so net credit (4C) equals the credit posted to the input ledgers.
  */
 export function gstr3b(gstin: string, month: string, docs: GstDoc[]) {
-  const osup = zero(), nilOut = zero(), rcmIn = zero(), oth = zero(), rul = zero(), rcmOut = zero();
+  const osup = zero(), zeroOut = zero(), nilOut = zero(), rcmIn = zero(), oth = zero(), rul = zero(), rcmOut = zero();
   const unreg = new Map<string, Sum>(), exempt = { inter: new Decimal(0), intra: new Decimal(0) };
   for (const d of docs.filter((x) => !x.cancelled)) {
     const k = d.kind === 'credit_note' || d.kind === 'debit_note' ? -1 : 1, outward = d.kind === 'sales' || d.kind === 'credit_note';
     for (const l of d.lines) {
       if (outward) {
-        if (d.reverseCharge) add(rcmOut, l, k);
+        if (isZeroRated(d.supplyType ?? 'regular')) add(zeroOut, l, k);
+        else if (d.reverseCharge) add(rcmOut, l, k);
         else if (!taxed(l)) add(nilOut, l, k);
         else {
           add(osup, l, k);
@@ -198,7 +217,7 @@ export function gstr3b(gstin: string, month: string, docs: GstDoc[]) {
   const itc = (ty: string, s: Sum) => ({ ty, iamt: n(s.igst), camt: n(s.cgst), samt: n(s.sgst), csamt: n(s.cess) });
   const json = {
     gstin, ret_period: fp(month),
-    sup_details: { osup_det: h(osup), osup_zero: { txval: 0, iamt: 0, csamt: 0 }, osup_nil_exmp: { txval: n(nilOut.taxable) }, isup_rev: h(rcmIn), osup_nongst: { txval: 0 } },
+    sup_details: { osup_det: h(osup), osup_zero: { txval: n(zeroOut.taxable), iamt: n(zeroOut.igst), csamt: n(zeroOut.cess) }, osup_nil_exmp: { txval: n(nilOut.taxable) }, isup_rev: h(rcmIn), osup_nongst: { txval: 0 } },
     inter_sup: { unreg_details: [...unreg].sort((a, b) => a[0].localeCompare(b[0])).map(([pos, s]) => ({ pos, txval: n(s.taxable), iamt: n(s.igst) })), comp_details: [], uin_details: [] },
     itc_elg: {
       itc_avl: [itc('IMPG', zero()), itc('IMPS', zero()), itc('ISRC', rcmIn), itc('ISD', zero()), itc('OTH', oth)],
@@ -213,13 +232,13 @@ export function gstr3b(gstin: string, month: string, docs: GstDoc[]) {
   const ex = zero();
   ex.taxable = exempt.inter.plus(exempt.intra);
   const summary = [
-    row('3.1a', '3.1(a)  Taxable sales', osup), row('3.1c', '3.1(c)  Nil-rated sales', nilOut), row('3.1d', '3.1(d)  Purchases under reverse charge', rcmIn),
+    row('3.1a', '3.1(a)  Taxable sales', osup), row('3.1b', '3.1(b)  Exports and SEZ sales (zero-rated)', zeroOut), row('3.1c', '3.1(c)  Nil-rated sales', nilOut), row('3.1d', '3.1(d)  Purchases under reverse charge', rcmIn),
     row('4A3', '4A(3)  Credit on reverse-charge purchases', rcmIn), row('4A5', '4A(5)  All other credit', oth),
     row('4B1', '4B(1)  Blocked credit reversed', rul), row('4C', '4C  Net credit available', net), row('5', '5  Nil-rated and exempt purchases', ex),
   ];
   const warnings: string[] = [];
   if (!tax(rcmOut).isZero() || !rcmOut.taxable.isZero()) warnings.push(`Sales where the buyer pays the tax (reverse charge), ${rcmOut.taxable.toFixed(2)} taxable, are left out of this return. Check with your CA where to show them.`);
   for (const r of summary) if (HEADS.some((k) => r[k].startsWith('-'))) warnings.push(`${r.label.replace(/\s+/g, ' ')} is negative because notes are more than invoices. The portal doesn't accept negative figures here.`);
-  return { json, summary, warnings, payable: { igst: osup.igst.plus(rcmIn.igst).toFixed(2), cgst: osup.cgst.plus(rcmIn.cgst).toFixed(2), sgst: osup.sgst.plus(rcmIn.sgst).toFixed(2), cess: osup.cess.plus(rcmIn.cess).toFixed(2) } };
+  return { json, summary, warnings, payable: { igst: osup.igst.plus(zeroOut.igst).plus(rcmIn.igst).toFixed(2), cgst: osup.cgst.plus(zeroOut.cgst).plus(rcmIn.cgst).toFixed(2), sgst: osup.sgst.plus(zeroOut.sgst).plus(rcmIn.sgst).toFixed(2), cess: osup.cess.plus(zeroOut.cess).plus(rcmIn.cess).toFixed(2) } };
 }
 const toStr = (s: Sum) => Object.fromEntries(HEADS.map((h) => [h, s[h].toString()])) as Record<(typeof HEADS)[number], string>;

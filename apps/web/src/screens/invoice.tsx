@@ -1,4 +1,4 @@
-import { CalcLineIn, computeInvoice, computeTds, InvoiceCalc, MoneyError, parseMoney, standardGstRates, toMoneyString } from '@bahi/shared';
+import { CalcLineIn, computeInvoice, computeTds, InvoiceCalc, isExport, MoneyError, parseMoney, standardGstRates, stateTaxName, SupplyType, supplyRoute, taxBreakup, toMoneyString } from '@bahi/shared';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, nice, post, today, useGet, usePages } from '../api';
@@ -6,6 +6,7 @@ import { Combo, Empty, entryKeys, fig, figOr0, inr, Load, More, Msg, Page, qty, 
 import { NewItem, NewLedger } from './masters';
 import { CancelButton, useDebounced } from './vouchers';
 import { Paper } from './paper';
+import { routeText, SUPPLY_NAMES, TaxBreakup } from './tax';
 import { STATES } from '@bahi/shared';
 
 type Kind = 'sales' | 'purchase' | 'credit_note' | 'debit_note';
@@ -58,10 +59,10 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
   const was = fix?.entered;
   const [f, setF] = useState(() => (was ? {
     date: was.date as string, party: was.partyLedgerId as string, reg: (was.gstRegistrationId ?? '') as string, pos: (was.placeOfSupply ?? '') as string, rc: !!was.reverseCharge,
-    round: !!was.roundToRupee, no: was.supplierInvoiceNo ?? '', supDate: was.supplierInvoiceDate ?? '', due: was.dueDate ?? '', tds: was.tdsRate ?? '', section: was.tdsSection ?? '', code: was.tdsCode ?? '', narration: was.narration ?? '',
+    round: !!was.roundToRupee, no: was.supplierInvoiceNo ?? '', supDate: was.supplierInvoiceDate ?? '', due: was.dueDate ?? '', tds: was.tdsRate ?? '', section: was.tdsSection ?? '', code: was.tdsCode ?? '', narration: was.narration ?? '', supply: (was.supplyType ?? 'regular') as SupplyType,
   } : {
     date: today(), party: from?.partyLedgerId ?? '', reg: from ? from.gstRegistrationId ?? '' : regs[0]?.id ?? '', pos: from?.placeOfSupply ?? '', rc: !!from?.reverseCharge,
-    round: kind === 'sales', no: '', supDate: '', due: '', tds: '', section: '', code: '', narration: '',
+    round: kind === 'sales', no: '', supDate: '', due: '', tds: '', section: '', code: '', narration: '', supply: (from?.supplyType ?? 'regular') as SupplyType,
   }));
   const [lines, setLines] = useState<L[]>(() => (was ? was.lines.map((l: any): L => ({
     ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: l.qty ?? '', rate: (l.qty ? l.rate : l.amount) ?? '',
@@ -75,18 +76,20 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
 
   const party = ledgers.find((l) => l.id === f.party), regState = regs.find((r) => r.id === f.reg)?.stateCode;
   const partyState = party?.gstin?.slice(0, 2) ?? party?.partyStateCode ?? undefined;
-  const pos = f.pos || (outward ? partyState ?? regState : regState) || '';
+  const supply: SupplyType = outward && f.reg ? f.supply : 'regular';
+  const pos = isExport(supply) ? '' : f.pos || (outward ? partyState ?? regState : regState) || '';
   const supplier = outward ? regState : partyState;
-  const interState = !!regState && !!pos && !!supplier && supplier !== pos;
+  const routed = supplyRoute(supplier, pos, supply);
+  const interState = !!regState && routed.interState;
   const used = lines.filter((l) => l.rate || l.qty);
   const toCalc = (l: L): CalcLineIn => ({ ...(l.qty ? { qty: l.qty, rate: l.rate } : { amount: l.rate }), discountPct: l.disc, discountAmount: l.disc ? undefined : l.discAmount || undefined, gstRate: l.gst || '0', cessRate: l.cess, taxInclusive: l.incl });
   // Same function the server posts from, so the figures on screen are the figures saved.
   const calc = useMemo<InvoiceCalc | null>(() => {
     if (!used.length) return null;
-    try { return computeInvoice({ interState, lines: used.map(toCalc), roundToRupee: f.round, reverseCharge: f.rc }); } catch (e) { if (e instanceof MoneyError) return null; throw e; }
-  }, [JSON.stringify(used), interState, f.round, f.rc]);
+    try { return computeInvoice({ interState, lines: used.map(toCalc), roundToRupee: f.round, reverseCharge: f.rc, untaxed: !routed.taxCharged }); } catch (e) { if (e instanceof MoneyError) return null; throw e; }
+  }, [JSON.stringify(used), interState, routed.taxCharged, f.round, f.rc]);
   const body = {
-    type: kind, date: f.date, partyLedgerId: f.party, gstRegistrationId: f.reg || undefined, placeOfSupply: f.pos || undefined, reverseCharge: f.rc, roundToRupee: f.round,
+    type: kind, date: f.date, partyLedgerId: f.party, gstRegistrationId: f.reg || undefined, placeOfSupply: isExport(supply) ? undefined : f.pos || undefined, supplyType: supply, reverseCharge: supply === 'regular' && f.rc, roundToRupee: f.round,
     narration: f.narration || undefined, dueDate: f.due || undefined, againstVoucherId: from?.id ?? was?.againstVoucherId, replacesVoucherId: fix?.id,
     ...(kind === 'purchase' ? { supplierInvoiceNo: f.no || undefined, supplierInvoiceDate: f.supDate || undefined, tdsRate: f.tds || undefined, tdsSection: f.tds ? f.section || undefined : undefined, tdsCode: f.tds ? f.code || undefined : undefined } : {}),
     lines: used.map((l) => ({ itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l), itcEligible: l.itc })),
@@ -131,7 +134,10 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
           {kind === 'purchase' && <><Text label="Supplier's bill number" value={f.no} set={(no) => up({ no })} error={fe('supplierInvoiceNo')} maxLength={50} /><Text label="Supplier's bill date" type="date" value={f.supDate} set={(supDate) => up({ supDate })} /></>}
           {(kind === 'sales' || kind === 'purchase') && party?.billwise && <Text label="Due date" type="date" value={f.due} set={(due) => up({ due })} hint={party.defaultCreditDays != null ? `Otherwise ${party.defaultCreditDays} days` : undefined} />}
           {regs.length > 0 && <Select label="Your GSTIN" value={f.reg} set={(reg) => up({ reg })} options={[...regs.map((r): [string, string] => [r.id, `${r.label ?? r.stateName} · ${r.gstin}`]), ['', 'No GST']]} />}
-          {regs.length > 0 && <Select label="Place of supply" value={f.pos} set={(p) => up({ pos: p })} options={[['', pos && !f.pos ? `${STATES[pos] ?? pos} (from party)` : 'From party'], ...Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1]))]} hint={f.party && regState ? (interState ? 'Other state: IGST' : 'Same state: CGST and SGST') : undefined} />}
+          {outward && !!f.reg && (from ? <div className="field"><span className="lbl">Type of supply</span><span>{SUPPLY_NAMES[supply]}, as on {from.number}</span></div>
+            : <Select label="Type of supply" value={f.supply} set={(v) => up({ supply: v as SupplyType, ...(v === 'regular' ? {} : { rc: false }) })} options={Object.entries(SUPPLY_NAMES)} />)}
+          {regs.length > 0 && (isExport(supply) ? <div className="field"><span className="lbl">Place of supply</span><span>Outside India</span></div>
+            : <Select label="Place of supply" value={f.pos} set={(p) => up({ pos: p })} options={[['', pos && !f.pos ? `${STATES[pos] ?? pos} (from party)` : 'From party'], ...Object.entries(STATES).sort((a, b) => a[1].localeCompare(b[1]))]} />)}
         </div>
         {!defLedger && <div style={{ padding: '0 18px 14px' }}><Msg kind="warn">Create {outward ? 'a sales' : 'a purchase'} ledger first, under {outward ? 'Sales Accounts' : 'Purchase Accounts'}. <a href="#/ledgers">Open ledgers</a></Msg></div>}
         {shown && !['partyLedgerId', 'date', 'supplierInvoiceNo'].includes(shown.field ?? '') && <div style={{ padding: '0 18px 14px' }}><Msg kind="bad">{shown.message}</Msg></div>}
@@ -163,7 +169,7 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
         </table></div>
         <div className="bar"><button type="button" className="btn" onClick={() => setLines((ls) => [...ls, blank()])}><Plus size={17} aria-hidden /> Add line</button>
           <div className="row" style={{ gap: 20 }}><label className="check"><input type="checkbox" checked={f.round} onChange={(e) => up({ round: e.target.checked })} /> Round to the rupee</label>
-            {(kind !== 'sales' || f.rc) && <label className="check"><input type="checkbox" checked={f.rc} disabled={!!from} onChange={(e) => up({ rc: e.target.checked })} /> Reverse charge</label>}</div></div>
+            {supply === 'regular' && (kind !== 'sales' || f.rc) && <label className="check"><input type="checkbox" checked={f.rc} disabled={!!from} onChange={(e) => up({ rc: e.target.checked })} /> Reverse charge</label>}</div></div>
         <div className="halves" style={{ padding: 18, borderTop: '1px solid var(--rule)' }}>
           <div style={{ display: 'grid', gap: 16 }}>
             <Text label="Narration" value={f.narration} set={(narration) => up({ narration })} maxLength={1000} />
@@ -173,8 +179,10 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
             {pre && <details><summary style={{ cursor: 'pointer', fontWeight: 600, minHeight: 32 }}>Accounting entries</summary><div className="tw" style={{ marginTop: 8 }}><table><thead><tr><th>Ledger</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
               <tbody>{pre.entries.map((e: any, i: number) => <tr key={i}><td>{e.ledgerName}</td><td className="num">{fig(e.dr)}</td><td className="num">{fig(e.cr)}</td></tr>)}</tbody></table></div></details>}
           </div>
-          <Totals t={calc?.totals} inter={interState} rc={f.rc} tds={tds} />
+          <Totals t={calc?.totals} inter={interState} pos={pos} rc={f.rc} tds={tds} />
         </div>
+        {!!f.reg && !!f.party && <div style={{ padding: '0 18px 18px' }}><TaxBreakup interState={interState} pos={pos} route={routeText(supplier, pos, supply, interState)}
+          rows={calc ? taxBreakup(calc.lines.map((c, i) => ({ ...c, gstRate: used[i]?.gst || '0' })), interState) : []} /></div>}
         <div className="bar" style={{ justifyContent: 'flex-end' }}><button className="btn pri" data-next disabled={!ready || busy}>{busy ? 'Saving…' : fix ? `Cancel ${fix.number} and save` : `Save ${TITLE[kind]}`} <span className="kbd desk">Ctrl S</span></button></div>
       </form>
       {make?.what === 'party' && <NewLedger name={make.name} group={outward ? 'Sundry Debtors' : 'Sundry Creditors'} onClose={() => setMake(null)} onDone={(l) => { reloadMasters(); up({ party: l.id }); setMake(null); }} />}
@@ -183,10 +191,10 @@ function Entry({ kind, from, fix }: { kind: Kind; from?: any; fix?: any }) {
   );
 }
 
-function Totals({ t, inter, rc, tds }: { t?: InvoiceCalc['totals']; inter: boolean; rc: boolean; tds?: string | null }) {
+function Totals({ t, inter, pos, rc, tds }: { t?: InvoiceCalc['totals']; inter: boolean; pos?: string | null; rc: boolean; tds?: string | null }) {
   return (
     <div className="sched" aria-live="polite"><div className="ln"><span>Taxable value</span><span>{inr(t?.taxable ?? '0')}</span></div>
-      {inter ? <div className="ln"><span>IGST</span><span>{inr(t?.igst ?? '0')}</span></div> : <><div className="ln"><span>CGST</span><span>{inr(t?.cgst ?? '0')}</span></div><div className="ln"><span>SGST or UTGST</span><span>{inr(t?.sgst ?? '0')}</span></div></>}
+      {inter ? <div className="ln"><span>IGST</span><span>{inr(t?.igst ?? '0')}</span></div> : <><div className="ln"><span>CGST</span><span>{inr(t?.cgst ?? '0')}</span></div><div className="ln"><span>{stateTaxName(pos)}</span><span>{inr(t?.sgst ?? '0')}</span></div></>}
       {!!Number(t?.cess) && <div className="ln"><span>Cess</span><span>{inr(t!.cess)}</span></div>}
       {rc && <div className="ln due"><span>Reverse charge: tax is not added</span><span /></div>}
       {!!Number(t?.roundOff) && <div className="ln"><span>Round off</span><span>{inr(t!.roundOff)}</span></div>}
@@ -204,7 +212,7 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
   return (
     <>
     {v.type !== 'purchase' && <Paper v={v} />}
-    <Page title={`${name} ${v.number}`} lead={<>{nice(v.date)}{v.supplierInvoiceNo ? ` · supplier's bill ${v.supplierInvoiceNo}` : ''}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
+    <Page title={`${name} ${v.number}`} lead={<>{nice(v.date)}{v.supplierInvoiceNo ? ` · supplier's bill ${v.supplierInvoiceNo}` : ''}{v.supplyType !== 'regular' && ` · ${SUPPLY_NAMES[v.supplyType as SupplyType]}`}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
       actions={<><button className="btn" onClick={() => print()}>Print</button>
         {v.status === 'active' && can('voucher.create') && (v.type === 'sales' || v.type === 'purchase') && <a className="btn" href={`#/${side}/new/${v.id}`}>{out ? 'Credit note' : 'Debit note'}</a>}
         {v.status === 'active' && v.entered && can('voucher.create') && can('voucher.cancel') && <a className="btn" href={`#/${side}/correct/${v.id}`}>Correct</a>}
@@ -214,12 +222,13 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
         <div className="panel" style={{ gap: 4 }}><h2>{v.party}</h2><span>{v.partyGstin ? `GSTIN ${v.partyGstin}` : 'No GSTIN'}</span>{v.placeOfSupply && <span className="muted">Place of supply: {STATES[v.placeOfSupply] ?? v.placeOfSupply}{v.reverseCharge ? ' · Reverse charge' : ''}</span>}</div>
       </div>
       <div className="tw"><table>
-        <thead><tr><th>Description</th><th>HSN</th><th className="num">Quantity</th><th className="num">Rate</th><th className="num">Discount</th><th className="num">Taxable</th><th className="num">GST %</th>{v.interState ? <th className="num">IGST</th> : <><th className="num">CGST</th><th className="num">SGST</th></>}</tr></thead>
+        <thead><tr><th>Description</th><th>HSN</th><th className="num">Quantity</th><th className="num">Rate</th><th className="num">Discount</th><th className="num">Taxable</th><th className="num">GST %</th>{v.interState ? <th className="num">IGST</th> : <><th className="num">CGST</th><th className="num">{stateTaxName(v.placeOfSupply)}</th></>}</tr></thead>
         <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td>{l.description ?? '-'}{!l.itcEligible && <span className="muted"> · no credit</span>}</td><td>{l.hsn}</td><td className="num">{qty(l.qty)} {l.qty && l.unit}</td><td className="num">{rate(l.rate)}</td><td className="num">{fig(l.discount)}</td><td className="num">{fig(l.taxable)}</td><td className="num">{qty(l.gstRate)}</td>{v.interState ? <td className="num">{fig(l.igst)}</td> : <><td className="num">{fig(l.cgst)}</td><td className="num">{fig(l.sgst)}</td></>}</tr>)}</tbody>
       </table></div>
+      {v.gstRegistrationId && <TaxBreakup rows={v.taxBreakup} interState={v.interState} pos={v.placeOfSupply} route={routeText(reg?.stateCode, v.placeOfSupply, v.supplyType, v.interState)} />}
       <div className="halves">
         <div className="tw"><table><thead><tr><th>Accounting entry</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead><tbody>{v.entries.map((e: any, i: number) => <tr key={i}><td>{e.ledgerName}</td><td className="num">{fig(e.dr)}</td><td className="num">{fig(e.cr)}</td></tr>)}</tbody></table></div>
-        <Totals t={{ taxable: v.taxable, cgst: v.cgst, sgst: v.sgst, igst: v.igst, cess: v.cess, tax: '', roundOff: v.roundOff, grandTotal: v.total }} inter={v.interState} rc={v.reverseCharge} tds={v.tdsAmount} />
+        <Totals t={{ taxable: v.taxable, cgst: v.cgst, sgst: v.sgst, igst: v.igst, cess: v.cess, tax: '', roundOff: v.roundOff, grandTotal: v.total }} inter={v.interState} pos={v.placeOfSupply} rc={v.reverseCharge} tds={v.tdsAmount} />
       </div>
       {v.replaces && <p className="lead">Corrects <a href={`#/${side}/${v.replaces.id}`}>{v.replaces.number}</a>, which is cancelled.</p>}
       {(v.tdsSection || v.tdsCode) && <p className="lead">TDS{v.tdsSection ? ` section ${v.tdsSection}` : ''}{v.tdsCode ? ` · payment code ${v.tdsCode}` : ''}</p>}

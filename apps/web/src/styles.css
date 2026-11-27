@@ -253,6 +253,8 @@ dialog::backdrop { background: rgba(28, 39, 51, 0.4); }
 .paper p { margin: 0; }
 .paper-two { display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; align-items: start; }
 .paper-keep { break-inside: avoid; }
+.paper-endorse { text-align: center; font-size: 11px; font-weight: 700; margin-top: 4px; }
+.paper-rate { color: #4c5967; margin-right: 6px; }
 .paper-lbl { font-size: 11px; font-weight: 700; color: #4c5967; }
 .paper-lines { white-space: pre-line; overflow-wrap: anywhere; }
 .paper dl { display: grid; grid-template-columns: auto auto; gap: 2px 0; margin: 0; }

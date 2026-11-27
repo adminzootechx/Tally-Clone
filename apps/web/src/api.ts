@@ -91,5 +91,5 @@ export interface Ledger {
 }
 export interface Group { id: string; name: string; parentId: string | null; nature: string; behavesAs: string | null; affectsGrossProfit: boolean }
 export interface Item { id: string; name: string; code: string | null; kind: string; unit: string; hsn: string | null; gstRate: string; cessRate: string; valuation: string; openingQty: string; openingValue: string; active: boolean }
-export interface Reg { id: string; gstin: string; stateCode: string; stateName: string; label: string | null; address: string | null }
+export interface Reg { id: string; gstin: string; stateCode: string; stateName: string; label: string | null; address: string | null; lutRef: string | null }
 export interface VType { id: string; baseType: string; name: string; numbering: string }

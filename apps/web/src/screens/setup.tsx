@@ -55,7 +55,7 @@ export function Setup() {
       {msg && <Msg kind={msg.k}>{msg.t}</Msg>}
       <div className="halves">
         <section className="sched" aria-labelledby="g"><div className="sched-h"><h2 id="g">GST registrations</h2>{can('company.manage') && <button className="btn" onClick={() => setAddReg(true)}>Add GSTIN</button>}</div>
-          {regs.length ? regs.map((r) => <div className="ln" key={r.id}><span>{r.label ? `${r.label}, ` : ''}{r.stateName}</span><span>{r.gstin}{can('company.manage') && <button className="btn plain" aria-label={`Address of ${r.gstin}`} onClick={() => setPlace(r)}>Address</button>}</span></div>) : <div className="ln"><span>Not registered for GST yet.</span><span /></div>}</section>
+          {regs.length ? regs.map((r) => <div className="ln" key={r.id}><span>{r.label ? `${r.label}, ` : ''}{r.stateName}</span><span>{r.gstin}{can('company.manage') && <button className="btn plain" aria-label={`Details of ${r.gstin}`} onClick={() => setPlace(r)}>Details</button>}</span></div>) : <div className="ln"><span>Not registered for GST yet.</span><span /></div>}</section>
         <section className="sched" aria-labelledby="l"><div className="sched-h"><h2 id="l">Lock the books</h2></div>
           <div style={{ padding: 18, display: 'grid', gap: 12 }}><Text label="No changes up to and including" type="date" value={lock} set={setLock} hint="Entries, invoices and stock on or before this date can't be added, changed or cancelled." />
             <div className="row"><button className="btn pri" disabled={!can('company.manage') || lock === (company.lockedUntil ?? '')} onClick={() => run(() => call('PATCH', base, { lockedUntil: lock || null }), lock ? 'Books locked.' : 'Books unlocked.')}>Save lock date</button></div></div></section>
@@ -63,7 +63,7 @@ export function Setup() {
       {can('company.manage') && <section className="sched" aria-labelledby="cl"><div className="sched-h"><h2 id="cl">Credit limits</h2></div>
         <div style={{ padding: 18, maxWidth: 520 }}><Select label="When a sales invoice takes a customer over their limit" value={company.creditLimitMode} set={(v) => run(() => call('PATCH', base, { creditLimitMode: v }), v === 'block' ? 'Sales over the limit are now blocked.' : 'Sales over the limit now show a warning.')} options={[['warn', 'Warn and allow it'], ['block', 'Block it']]} /></div></section>}
       {can('company.manage') && <PrintedDetails onSaved={() => run(async () => undefined, 'Invoice details saved. New invoices will show them.')} />}
-      {place && <Dialog title={`Address for ${place.gstin}`} onClose={() => setPlace(null)}><PlaceForm reg={place} onClose={() => setPlace(null)} onDone={() => { setPlace(null); reloadMasters(); setMsg({ k: 'good', t: 'Address saved. New invoices will show it.' }); }} /></Dialog>}
+      {place && <Dialog title={`Details of ${place.gstin}`} onClose={() => setPlace(null)}><PlaceForm reg={place} onClose={() => setPlace(null)} onDone={() => { setPlace(null); reloadMasters(); setMsg({ k: 'good', t: 'Details saved. New invoices will show them.' }); }} /></Dialog>}
       {can('users.manage') && <section className="sched" aria-labelledby="p"><div className="sched-h"><h2 id="p">People and access</h2><button className="btn" onClick={() => setAddUser(true)}>Add person</button></div>
         <Load q={members}>{(ms) => <div className="tw"><table><thead><tr><th>Name</th><th>Email</th><th>Access in this company</th></tr></thead>
           <tbody>{ms.map((m) => <tr key={m.userId ?? m.id}><td>{m.name}{m.email === me.email && <span className="muted"> (you)</span>}</td><td>{m.email}</td><td>{m.email === me.email ? roleName(m.role) : <select className="in" style={{ maxWidth: 360 }} aria-label={`Access for ${m.name}`} value={m.role} onChange={(e) => run(() => call('PATCH', `${base}/members/${m.userId ?? m.id}`, { role: e.target.value }), `${m.name} is now ${roleName(e.target.value)}.`)}>{ROLES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select>}</td></tr>)}</tbody></table></div>}</Load></section>}
@@ -101,15 +101,16 @@ function PrintedDetails({ onSaved }: { onSaved: () => void }) {
 
 function PlaceForm({ reg, onClose, onDone }: { reg: any; onClose: () => void; onDone: () => void }) {
   const { base } = useApp();
-  const [address, setAddress] = useState<string>(reg.address ?? ''), [err, setErr] = useState('');
+  const [address, setAddress] = useState<string>(reg.address ?? ''), [lutRef, setLut] = useState<string>(reg.lutRef ?? ''), [err, setErr] = useState('');
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
-    try { await call('PATCH', `${base}/gst-registrations/${reg.id}`, { address }); onDone(); } catch (x) { setErr((x as Error).message); }
+    try { await call('PATCH', `${base}/gst-registrations/${reg.id}`, { address, lutRef }); onDone(); } catch (x) { setErr((x as Error).message); }
   };
   return (
     <form style={{ display: 'grid', gap: 16 }} onSubmit={save} noValidate>
       <Area label="Address of this place of business" value={address} set={setAddress} error={err || undefined} maxLength={500} hint="Leave empty to print the company address." autoFocus />
-      <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri">Save address</button></div>
+      <Text label="LUT or bond number" value={lutRef} set={setLut} maxLength={60} hint="For exports and SEZ sales without tax. It prints on those invoices." />
+      <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri">Save details</button></div>
     </form>
   );
 }

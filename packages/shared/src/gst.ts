@@ -16,6 +16,47 @@ const pct = (s: unknown, field: string): Decimal => {
   return d;
 };
 
+/** How a sale is treated. Purchases are always 'regular' here: imports and purchases from a SEZ are not handled yet. */
+export const SUPPLY_TYPES = ['regular', 'sez_wp', 'sez_wop', 'export_wp', 'export_wop', 'deemed_export'] as const;
+export type SupplyType = (typeof SUPPLY_TYPES)[number];
+export const isExport = (t: SupplyType) => t === 'export_wp' || t === 'export_wop';
+export const isSez = (t: SupplyType) => t === 'sez_wp' || t === 'sez_wop';
+export const isZeroRated = (t: SupplyType) => isExport(t) || isSez(t);
+
+/**
+ * Which taxes apply. Ordinary and deemed export sales follow location: the supplier's state against the place of supply.
+ * Supplies to a SEZ or abroad are inter-state wherever they go (IGST Act s.7(5)) and zero-rated (s.16):
+ * either IGST is paid, or nothing is charged under a bond or letter of undertaking.
+ */
+export function supplyRoute(supplierState: string | undefined | null, placeOfSupply: string | undefined | null, type: SupplyType) {
+  return {
+    interState: isZeroRated(type) || (!!supplierState && !!placeOfSupply && supplierState !== placeOfSupply),
+    taxCharged: type !== 'sez_wop' && type !== 'export_wop',
+  };
+}
+
+/** Union territories without a legislature levy UTGST in place of SGST. Delhi, Puducherry and Jammu and Kashmir levy SGST. */
+const UTGST_STATES = ['04', '26', '31', '35', '38'];
+export const stateTaxName = (stateCode: string | undefined | null) => (stateCode && UTGST_STATES.includes(stateCode) ? 'UTGST' : 'SGST');
+
+export interface TaxLine { gstRate: string; taxable: string; cgst: string; sgst: string; igst: string; cess: string }
+/** Tax rate by rate, lowest first. CGST and SGST are each at half the rate. */
+export function taxBreakup(lines: TaxLine[], interState: boolean) {
+  const keys = ['taxable', 'cgst', 'sgst', 'igst', 'cess'] as const;
+  const rows = new Map<string, Record<(typeof keys)[number], Decimal>>();
+  for (const l of lines) {
+    const rate = new Decimal(l.gstRate).toString();
+    const row = rows.get(rate) ?? Object.fromEntries(keys.map((k) => [k, ZERO])) as Record<(typeof keys)[number], Decimal>;
+    for (const k of keys) row[k] = row[k].plus(l[k]);
+    rows.set(rate, row);
+  }
+  return [...rows].sort((a, b) => Number(a[0]) - Number(b[0])).map(([gstRate, r]) => ({
+    gstRate, halfRate: new Decimal(gstRate).div(2).toString(),
+    taxable: toMoneyString(r.taxable), cgst: toMoneyString(r.cgst), sgst: toMoneyString(r.sgst), igst: toMoneyString(r.igst), cess: toMoneyString(r.cess),
+    tax: toMoneyString((interState ? r.igst : r.cgst.plus(r.sgst)).plus(r.cess)),
+  }));
+}
+
 export interface CalcLineIn {
   /** Give qty and rate, or a ready amount. */
   qty?: string; rate?: string; amount?: string;
@@ -40,6 +81,8 @@ export interface InvoiceCalc {
  */
 export function computeInvoice(a: {
   interState: boolean; lines: CalcLineIn[]; roundToRupee?: boolean; reverseCharge?: boolean;
+  /** Zero-rated under a bond or LUT: the rate is recorded but no tax arises. */
+  untaxed?: boolean;
 }): InvoiceCalc {
   if (!a.lines.length) throw new MoneyError('lines');
   let sum = { taxable: ZERO, cgst: ZERO, sgst: ZERO, igst: ZERO, cess: ZERO };
@@ -55,9 +98,11 @@ export function computeInvoice(a: {
     const discount = dp.isZero() ? da : round2(gross.times(dp).div(100));
     const net = gross.minus(discount);
     if (net.isNegative()) throw new MoneyError(`${f}.discountAmount`);
-    const gst = pct(l.gstRate, `${f}.gstRate`);
-    const cessRate = pct(l.cessRate, `${f}.cessRate`);
-    const inclusive = !!l.taxInclusive && !a.reverseCharge;
+    const statedGst = pct(l.gstRate, `${f}.gstRate`);
+    const statedCess = pct(l.cessRate, `${f}.cessRate`);
+    const gst = a.untaxed ? ZERO : statedGst;
+    const cessRate = a.untaxed ? ZERO : statedCess;
+    const inclusive = !!l.taxInclusive && !a.reverseCharge && !a.untaxed;
     const taxable = inclusive ? round2(net.times(100).div(gst.plus(cessRate).plus(100))) : net;
     const half = a.interState ? ZERO : round2(taxable.times(gst).div(200));
     const igst = a.interState ? round2(taxable.times(gst).div(100)) : ZERO;

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  CalcLineIn, computeInvoice, computeTds, formatINR, fyOf, InvoiceCalc, MoneyError, parseMoney, parseQty, standardGstRates, toMoneyString,
+  CalcLineIn, computeInvoice, computeTds, formatINR, fyOf, InvoiceCalc, isExport, isSez, MoneyError, parseMoney, parseQty, standardGstRates, STATES, SUPPLY_TYPES, SupplyType, supplyRoute, taxBreakup, toMoneyString,
 } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
@@ -30,7 +30,7 @@ type Line = CalcLineIn & { itemId?: string; ledgerId: string; description?: stri
 interface Input {
   kind: InvoiceKind; date: string; partyLedgerId: string; gstRegistrationId?: string; placeOfSupply?: string; reverseCharge: boolean;
   roundToRupee: boolean; narration?: string; supplierInvoiceNo?: string; supplierInvoiceDate?: string; againstVoucherId?: string;
-  dueDate?: string; tdsRate?: string; tdsSection?: string; tdsCode?: string; replacesVoucherId?: string; lines: Line[];
+  dueDate?: string; supplyType: SupplyType; tdsRate?: string; tdsSection?: string; tdsCode?: string; replacesVoucherId?: string; lines: Line[];
 }
 
 function parse(b: any): Input {
@@ -55,6 +55,10 @@ function parse(b: any): Input {
   if (state && !(/^\d{2}$/.test(state) && +state >= 1 && +state <= 38)) throw new AppError('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 400, 'placeOfSupply');
   if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > 500) throw bad('Add between 1 and 500 lines.', 'lines');
   const purchase = b.type === 'purchase';
+  const supplyType: SupplyType = b.supplyType === undefined || b.supplyType === null || b.supplyType === '' ? 'regular' : b.supplyType;
+  if (!SUPPLY_TYPES.includes(supplyType)) throw bad('Choose a type of supply from the list.', 'supplyType');
+  if (supplyType !== 'regular' && b.type !== 'sales' && b.type !== 'credit_note') throw bad('Only sales and credit notes can be SEZ, export or deemed export.', 'supplyType');
+  if (supplyType !== 'regular' && b.reverseCharge === true) throw bad("Reverse charge doesn't apply to SEZ, export or deemed export sales here.", 'reverseCharge');
   const tdsRate = purchase ? text(b.tdsRate, 'tdsRate', 10) : undefined;
   const tdsRef = (k: 'tdsSection' | 'tdsCode', max: number) => {
     const v = purchase ? text(b[k], k, max) : undefined;
@@ -63,7 +67,7 @@ function parse(b: any): Input {
     return v;
   };
   return {
-    kind: b.type, date: isoDate(b.date, 'date'), partyLedgerId: id(b.partyLedgerId, 'partyLedgerId', true)!,
+    supplyType, kind: b.type, date: isoDate(b.date, 'date'), partyLedgerId: id(b.partyLedgerId, 'partyLedgerId', true)!,
     gstRegistrationId: id(b.gstRegistrationId, 'gstRegistrationId'), placeOfSupply: state,
     reverseCharge: flag(b.reverseCharge, 'reverseCharge', false), roundToRupee: flag(b.roundToRupee, 'roundToRupee', false),
     narration: text(b.narration, 'narration', 1000), supplierInvoiceNo: purchase ? text(b.supplierInvoiceNo, 'supplierInvoiceNo', 50) : undefined,
@@ -102,7 +106,7 @@ export class InvoicesService {
     const a = parse(body);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const p = await this.resolve(tx, ctx, a);
-      return { interState: p.interState, placeOfSupply: p.pos, ...p.calc, tds: p.tds, payable: p.payable, warnings: p.warnings, entries: await this.entryView(tx, p, a) };
+      return { interState: p.interState, placeOfSupply: p.pos ?? null, taxBreakup: breakupOf(p.calc, a.lines, p.interState), ...p.calc, tds: p.tds, payable: p.payable, warnings: p.warnings, entries: await this.entryView(tx, p, a) };
     });
   }
 
@@ -135,7 +139,7 @@ export class InvoicesService {
           entered: JSON.stringify({ ...a, replacesVoucherId: undefined }), replaces_voucher_id: a.replacesVoucherId ?? null,
           tds_section: p.tds ? a.tdsSection ?? null : null, tds_code: p.tds ? a.tdsCode ?? null : null,
           voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
-          supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge,
+          supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge, supply_type: a.supplyType,
           party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
           bill_name: billName(a.supplierInvoiceNo ?? v.number, fy),
           against_voucher_id: a.againstVoucherId ?? null, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess,
@@ -192,7 +196,7 @@ export class InvoicesService {
   private async resolve(tx: Tx, ctx: RequestCtx, a: Input) {
     const companyId = ctx.companyId!;
     const outward = a.kind === 'sales' || a.kind === 'credit_note';
-    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['id', 'state_code'])
+    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['id', 'state_code', 'lut_ref'])
       .where('id', '=', a.gstRegistrationId).where('company_id', '=', companyId).where('active', '=', true).executeTakeFirst() : undefined;
     if (a.gstRegistrationId && !reg) throw bad('Choose a GST registration of this company.', 'gstRegistrationId');
 
@@ -225,8 +229,15 @@ export class InvoicesService {
 
     const partyState = party.gstin?.slice(0, 2) ?? party.party_state_code ?? null;
     const taxed = a.lines.some((l) => Number(l.gstRate) > 0 || Number(l.cessRate ?? 0) > 0);
-    if (taxed && !reg) throw new AppError('GST_REGISTRATION_REQUIRED', 'Choose the GST registration this invoice belongs to.', 400, 'gstRegistrationId');
-    const pos = a.placeOfSupply ?? (outward ? partyState ?? reg?.state_code : reg?.state_code);
+    if (isExport(a.supplyType) && (party.gstin || party.party_state_code)) {
+      throw bad('An export goes to a buyer outside India. Choose a ledger with no GSTIN and no Indian state.', 'partyLedgerId');
+    }
+    if ((isSez(a.supplyType) || a.supplyType === 'deemed_export') && !party.gstin) {
+      throw bad("This type of supply needs the buyer's GSTIN. Add it on their ledger.", 'partyLedgerId');
+    }
+    if ((taxed || a.supplyType !== 'regular') && !reg) throw new AppError('GST_REGISTRATION_REQUIRED', 'Choose the GST registration this invoice belongs to.', 400, 'gstRegistrationId');
+    // A supply that leaves India has no Indian place of supply.
+    const pos = isExport(a.supplyType) ? undefined : a.placeOfSupply ?? (outward ? partyState ?? reg?.state_code : reg?.state_code);
     const supplierState = outward ? reg?.state_code ?? null : partyState;
     if (taxed && !outward) {
       if (!a.reverseCharge && !party.gstin) {
@@ -234,8 +245,9 @@ export class InvoicesService {
       }
       if (!supplierState) throw new AppError('PARTY_STATE_REQUIRED', "Enter the supplier's state first.", 400, 'partyLedgerId');
     }
-    const interState = !!reg && !!pos && !!supplierState && supplierState !== pos;
-    const calc: InvoiceCalc = money(() => computeInvoice({ interState, lines: a.lines, roundToRupee: a.roundToRupee, reverseCharge: a.reverseCharge }));
+    const route = supplyRoute(supplierState, pos, a.supplyType);
+    const interState = !!reg && route.interState;
+    const calc: InvoiceCalc = money(() => computeInvoice({ interState, lines: a.lines, roundToRupee: a.roundToRupee, reverseCharge: a.reverseCharge, untaxed: !route.taxCharged }));
     const t = calc.totals;
     if (parseMoney(t.grandTotal).lte(0)) throw new AppError('INVALID_AMOUNT', 'The invoice total must be more than zero.', 400, 'lines');
     const tds = a.tdsRate ? money(() => computeTds(t.taxable, a.tdsRate!)) : undefined;
@@ -282,6 +294,11 @@ export class InvoicesService {
     const std = standardGstRates(a.date).map(Number);
     const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
     const warnings = odd.map((r) => `${r}% is not a standard GST rate on this date. Check it.`);
+    if (outward && taxed && reg && !isExport(a.supplyType) && !a.placeOfSupply && !partyState && party.behaves_as === 'sundry_debtor') {
+      warnings.push(`${party.name} has no state or GSTIN, so this is taxed as a sale within ${STATES[reg.state_code] ?? reg.state_code}. Choose the place of supply if the buyer is elsewhere.`);
+    }
+    if (!route.taxCharged && reg && !reg.lut_ref) warnings.push('No LUT or bond number is saved for this GSTIN. Add it under Set up so it prints on the invoice.');
+    if (isExport(a.supplyType) && !party.address) warnings.push(`${party.name} has no address. An export invoice needs the buyer's address and country.`);
     const over = a.kind === 'sales' ? await this.overLimit(tx, ctx, party, payable, a.replacesVoucherId) : undefined;
     if (over) warnings.push(over.blocks ? `${over.words} It can't be saved: this company blocks sales over the limit.` : over.words);
     return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings, over };
@@ -309,12 +326,12 @@ export class InvoicesService {
   private async printDetails(tx: Tx, ctx: RequestCtx, a: Input, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
     const co = await tx.selectFrom('companies').select(['name', 'address', 'phone', 'email', 'state_code', 'bank_details', 'invoice_terms'])
       .where('id', '=', ctx.companyId!).executeTakeFirstOrThrow();
-    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['gstin', 'state_code', 'address'])
+    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['gstin', 'state_code', 'address', 'lut_ref'])
       .where('id', '=', a.gstRegistrationId).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
     return {
       company: { name: co.name, address: reg?.address ?? co.address, gstin: reg?.gstin ?? null, stateCode: reg?.state_code ?? co.state_code, phone: co.phone, email: co.email },
       party: { name: party.name, address: party.address, gstin: party.gstin, stateCode: party.gstin?.slice(0, 2) ?? party.party_state_code },
-      bankDetails: co.bank_details, terms: co.invoice_terms,
+      bankDetails: co.bank_details, terms: co.invoice_terms, lutRef: reg?.lut_ref ?? null,
     };
   }
 
@@ -353,13 +370,14 @@ export class InvoicesService {
     }
     if (!a.againstVoucherId) return [{ kind: 'on_account', amount: payable }];
     const o = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
-      .select(['v.id', 'v.number', 'v.party_ledger_id', 'i.kind', 'i.bill_name', ymd('v.date').as('date'), 'i.gst_registration_id', 'i.reverse_charge'])
+      .select(['v.id', 'v.number', 'v.party_ledger_id', 'i.kind', 'i.bill_name', ymd('v.date').as('date'), 'i.gst_registration_id', 'i.reverse_charge', 'i.supply_type'])
       .where('v.id', '=', a.againstVoucherId).where('v.company_id', '=', ctx.companyId!).where('v.status', '=', 'active').executeTakeFirst();
     const want = a.kind === 'credit_note' ? 'sales' : 'purchase';
     if (!o || o.kind !== want || o.party_ledger_id !== a.partyLedgerId) throw bad(`Choose an active ${want} invoice of this party.`, 'againstVoucherId');
     if (o.gst_registration_id !== (a.gstRegistrationId ?? null) || o.reverse_charge !== a.reverseCharge) {
       throw bad('Use the same GST registration and reverse-charge setting as the original invoice.', 'gstRegistrationId');
     }
+    if (o.supply_type !== a.supplyType) throw bad('Use the same type of supply as the original invoice.', 'supplyType');
     if (a.date < o.date) throw bad("A note can't be dated before its invoice.", 'date');
     await this.checkReturnQty(tx, ctx, a, o.id);
     const pend = (await this.posting.billPending(tx, ctx.companyId!, a.partyLedgerId, o.bill_name)).times(want === 'sales' ? 1 : -1);
@@ -422,7 +440,7 @@ export class InvoicesService {
   private async render(tx: Tx, ctx: RequestCtx, id: string) {
     const i = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id').innerJoin('ledgers as l', 'l.id', 'v.party_ledger_id')
       .select(['v.id', 'i.kind as type', 'v.number', 'v.status', 'v.narration', 'v.party_ledger_id as partyLedgerId', 'l.name as party', 'i.party_gstin as partyGstin',
-        'i.gst_registration_id as gstRegistrationId', 'i.place_of_supply as placeOfSupply', 'i.inter_state as interState', 'i.reverse_charge as reverseCharge',
+        'i.gst_registration_id as gstRegistrationId', 'i.place_of_supply as placeOfSupply', 'i.inter_state as interState', 'i.reverse_charge as reverseCharge', 'i.supply_type as supplyType',
         'i.supplier_invoice_no as supplierInvoiceNo', 'i.bill_name as billName', 'i.against_voucher_id as againstVoucherId', 'i.taxable', 'i.cgst', 'i.sgst', 'i.igst', 'i.cess',
         'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', 'i.print_details as print', ymd('v.date').as('date'), 'i.tds_section as tdsSection', 'i.tds_code as tdsCode', 'i.entered',
         sql<{ id: string; number: string } | null>`(select json_build_object('id', r.id, 'number', r.number) from vouchers r where r.id = i.replaces_voucher_id)`.as('replaces'),
@@ -437,9 +455,12 @@ export class InvoicesService {
       .where('e.voucher_id', '=', id).orderBy('e.line_no').execute();
     return {
       // An invoice keeps the name it was made with, even after the ledger is renamed.
-      ...i, party: i.print?.party.name ?? i.party, payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
+      ...i, party: i.print?.party.name ?? i.party, taxBreakup: taxBreakup(lines, i.interState), payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
       entries: await this.entryView(tx, { entries: es.map((e) => ({ ledgerId: e.ledger_id, signed: e.amount })) }, undefined as never),
     };
   }
 }
+/** The preview's lines carry their rates in the request, the amounts in the calculation. */
+const breakupOf = (calc: InvoiceCalc, lines: Line[], interState: boolean) =>
+  taxBreakup(calc.lines.map((l, i) => ({ ...l, gstRate: String(lines[i].gstRate || '0') })), interState);
 const parseQtySigned = (s: string): Decimal => (s.startsWith('-') ? parseQty(s.slice(1)).neg() : parseQty(s));

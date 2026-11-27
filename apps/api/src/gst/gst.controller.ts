@@ -46,23 +46,23 @@ export class GstController {
   @Get('gst-registrations')
   list(@Ctx() ctx: RequestCtx) {
     return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('gst_registrations')
-      .select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address', 'active'])
+      .select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address', 'lut_ref as lutRef', 'active'])
       .where('company_id', '=', ctx.companyId!).orderBy('gstin').execute());
   }
 
-  /** The address of this place of business, printed on its invoices. */
+  /** What this place of business prints on its invoices: its address and its LUT or bond number. */
   @Patch('gst-registrations/:id') @Requires('company.manage')
   change(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: any) {
-    const address = optStr(b, 'address', 500);
+    const address = optStr(b, 'address', 500), lut_ref = optStr(b, 'lutRef', 60);
     const missing = () => new AppError('NOT_FOUND', 'Not found.', 404);
     if (!UUID.test(id)) throw missing();
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      const find = () => tx.selectFrom('gst_registrations').select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address'])
+      const find = () => tx.selectFrom('gst_registrations').select(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label', 'address', 'lut_ref as lutRef'])
         .where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst();
       const before = await find();
       if (!before) throw missing();
-      if (address === undefined) return before;
-      await tx.updateTable('gst_registrations').set({ address }).where('id', '=', id).execute();
+      if (address === undefined && lut_ref === undefined) return before;
+      await tx.updateTable('gst_registrations').set({ address, lut_ref }).where('id', '=', id).execute();
       const after = (await find())!;
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'gst_registration', entityId: id, action: 'alter', before, after });
       return after;
@@ -218,7 +218,7 @@ async function returnDocs(tx: Tx, companyId: string, registrationId: string, mon
   if (!reg) throw new AppError('NOT_FOUND', 'Not found.', 404);
   const { rows } = await sql<any>`
     select v.id, i.kind, v.voucher_type_id as series, v.number, to_char(v.date, 'YYYY-MM-DD') as date, v.status = 'cancelled' as cancelled,
-      i.party_gstin as "partyGstin", coalesce(i.place_of_supply, '') as pos, i.inter_state as "interState", i.reverse_charge as "reverseCharge", i.total::text as total,
+      i.party_gstin as "partyGstin", coalesce(i.place_of_supply, '') as pos, i.inter_state as "interState", i.reverse_charge as "reverseCharge", i.supply_type as "supplyType", i.total::text as total,
       o.total::text as o_total, o.inter_state as o_inter, to_char(ov.date, 'YYYY-MM-DD') as o_date
     from invoices i join vouchers v on v.id = i.voucher_id left join invoices o on o.voucher_id = i.against_voucher_id left join vouchers ov on ov.id = o.voucher_id
     where i.company_id = ${companyId} and i.gst_registration_id = ${registrationId} and v.date between ${from}::date and ${to}::date`.execute(tx);

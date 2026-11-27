@@ -1,10 +1,13 @@
-import { amountInWords, formatINR, hsnSummary, STATES } from '@bahi/shared';
+import { amountInWords, formatINR, hsnSummary, isExport, isZeroRated, STATES, stateTaxName, SupplyType } from '@bahi/shared';
 import { figOr0, qty, rate, useApp } from '../ui';
 import { nice } from '../api';
 
 const TITLE: Record<string, string> = { credit_note: 'Credit note', debit_note: 'Debit note' };
 const state = (code?: string | null) => (code ? `${STATES[code] ?? code} (${code})` : '');
 const taxed = (v: any) => [v.cgst, v.sgst, v.igst, v.cess].some((x) => Number(x));
+/** The statement an invoice to a SEZ or abroad has to carry (CGST Rules, rule 46). */
+const ENDORSEMENT = (t: SupplyType) => `SUPPLY MEANT FOR EXPORT/SUPPLY TO SEZ UNIT OR SEZ DEVELOPER FOR AUTHORISED OPERATIONS ${t === 'sez_wp' || t === 'export_wp'
+  ? 'ON PAYMENT OF INTEGRATED TAX' : 'UNDER BOND OR LETTER OF UNDERTAKING WITHOUT PAYMENT OF INTEGRATED TAX'}`;
 
 function Who({ label, p, contact }: { label: string; p: any; contact?: boolean }) {
   return (
@@ -23,18 +26,25 @@ export function Paper({ v }: { v: any }) {
   // Invoices made before details were saved with them show what is on record now.
   const from = v.print?.company ?? { name: company.name, gstin: reg?.gstin, stateCode: reg?.stateCode };
   const to = v.print?.party ?? { name: v.party, gstin: v.partyGstin };
-  const cols: [string, string][] = v.interState ? [['IGST', 'igst']] : [['CGST', 'cgst'], ['SGST / UTGST', 'sgst']];
+  const type: SupplyType = v.supplyType ?? 'regular';
+  const cols: [string, string][] = v.interState ? [['IGST', 'igst']] : [['CGST', 'cgst'], [stateTaxName(v.placeOfSupply), 'sgst']];
   if (Number(v.cess)) cols.push(['Cess', 'cess']);
   const hasDiscount = v.lines.some((l: any) => Number(l.discount));
+  // A registered seller's sale with no taxable line at all goes out as a bill of supply.
+  const supplyOnly = v.type === 'sales' && type === 'regular' && !!from.gstin && v.lines.every((l: any) => !Number(l.gstRate) && !Number(l.cessRate));
+  const title = TITLE[v.type] ?? (supplyOnly ? 'Bill of supply' : taxed(v) || isZeroRated(type) ? 'Tax invoice' : 'Invoice');
+  const rateOf = (rate: string, key: string) => (key === 'cess' ? '' : type === 'sez_wop' || type === 'export_wop' ? '0% ' : `${key === 'igst' ? rate : String(Number(rate) / 2)}% `);
   return (
     <article className="paper">
-      <header><h1>{TITLE[v.type] ?? (taxed(v) ? 'Tax invoice' : 'Invoice')}{v.status === 'cancelled' && <span className="stamp">CANCELLED</span>}</h1></header>
+      <header><h1>{title}{v.status === 'cancelled' && <span className="stamp">CANCELLED</span>}</h1>{isZeroRated(type) && <p className="paper-endorse">{ENDORSEMENT(type)}</p>}</header>
       <div className="paper-two">
         <Who label="From" p={from} contact />
         <dl>
           <dt>Number</dt><dd>{v.number}</dd><dt>Date</dt><dd>{nice(v.date)}</dd>
           {v.against && <><dt>Against invoice</dt><dd>{v.against.number}, {nice(v.against.date)}</dd></>}
-          {v.placeOfSupply && <><dt>Place of supply</dt><dd>{state(v.placeOfSupply)}</dd></>}
+          {isExport(type) ? <><dt>Place of supply</dt><dd>Outside India</dd></> : v.placeOfSupply && <><dt>Place of supply</dt><dd>{state(v.placeOfSupply)}</dd></>}
+          {type === 'deemed_export' && <><dt>Type of supply</dt><dd>Deemed export</dd></>}
+          {v.print?.lutRef && (type === 'sez_wop' || type === 'export_wop') && <><dt>LUT or bond number</dt><dd>{v.print.lutRef}</dd></>}
           <dt>Tax on reverse charge</dt><dd>{v.reverseCharge ? 'Yes' : 'No'}</dd>
         </dl>
       </div>
@@ -43,9 +53,9 @@ export function Paper({ v }: { v: any }) {
         <thead><tr><th>No.</th><th>Description</th><th>HSN / SAC</th><th className="num">Quantity</th><th className="num">Rate</th>{hasDiscount && <th className="num">Discount</th>}<th className="num">GST %</th><th className="num">Taxable value</th></tr></thead>
         <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td>{i + 1}</td><td>{l.description}</td><td>{l.hsn}</td><td className="num">{qty(l.qty)} {l.qty && l.unit}</td><td className="num">{rate(l.rate)}</td>{hasDiscount && <td className="num">{figOr0(l.discount)}</td>}<td className="num">{qty(l.gstRate)}</td><td className="num">{figOr0(l.taxable)}</td></tr>)}</tbody>
       </table>
-      {taxed(v) && <table>
+      {(taxed(v) || isZeroRated(type)) && <table>
         <thead><tr><th>HSN / SAC</th><th className="num">GST %</th><th className="num">Taxable value</th>{cols.map(([t]) => <th key={t} className="num">{t}</th>)}</tr></thead>
-        <tbody>{hsnSummary(v.lines).map((r: any) => <tr key={r.hsn + r.gstRate}><td>{r.hsn || '-'}</td><td className="num">{r.gstRate}</td><td className="num">{figOr0(r.taxable)}</td>{cols.map(([t, k]) => <td key={t} className="num">{figOr0(r[k])}</td>)}</tr>)}</tbody>
+        <tbody>{hsnSummary(v.lines).map((r: any) => <tr key={r.hsn + r.gstRate}><td>{r.hsn || '-'}</td><td className="num">{r.gstRate}</td><td className="num">{figOr0(r.taxable)}</td>{cols.map(([t, k]) => <td key={t} className="num">{rateOf(r.gstRate, k) && <span className="paper-rate">{rateOf(r.gstRate, k)}</span>}{figOr0(r[k])}</td>)}</tr>)}</tbody>
       </table>}
       <div className="paper-two paper-keep">
         <div><div className="paper-lbl">Amount in words</div><div>{amountInWords(v.total)}</div></div>

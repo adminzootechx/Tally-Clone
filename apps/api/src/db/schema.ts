@@ -1,3 +1,4 @@
+import type { SupplyType } from '@bahi/shared';
 import type { ColumnType, Generated } from 'kysely';
 
 type Id = Generated<string>;
@@ -22,7 +23,7 @@ export interface MembershipsTable {
 }
 export interface GstRegistrationsTable {
   id: Id; org_id: string; company_id: string; gstin: string; state_code: string;
-  state_name: string; reg_type: string; label: string | null; active: Generated<boolean>; address: string | null;
+  state_name: string; reg_type: string; label: string | null; active: Generated<boolean>; address: string | null; lut_ref: string | null;
 }
 
 type Nature = 'asset' | 'liability' | 'income' | 'expense';
@@ -89,13 +90,14 @@ export interface InvoicesTable {
   tds_rate: string | null; tds_amount: Generated<string>;
   print_details: ColumnType<PrintDetails | null, string | null, never>;
   tds_section: string | null; tds_code: string | null; replaces_voucher_id: string | null;
+  supply_type: Generated<SupplyType>;
   entered: ColumnType<unknown, string | null, never>;
 }
 /** What the printed document shows, as it was when the invoice was made. */
 export interface PrintDetails {
   company: { name: string; address: string | null; gstin: string | null; stateCode: string | null; phone: string | null; email: string | null };
   party: { name: string; address: string | null; gstin: string | null; stateCode: string | null };
-  bankDetails: string | null; terms: string | null;
+  bankDetails: string | null; terms: string | null; lutRef?: string | null;
 }
 export interface InvoiceLinesTable {
   id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; item_id: string | null; ledger_id: string;
