@@ -1,8 +1,8 @@
 import { formatINR, parseMoney, toMoneyString } from '@bahi/shared';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, call, get, nice, post, today, useGet } from '../api';
-import { Combo, Empty, entryKeys, fig, inr, Load, Msg, Page, Text, useApp, useLedgerOpts } from '../ui';
+import { ApiError, call, get, nice, post, today, useGet, usePages } from '../api';
+import { Combo, Empty, entryKeys, fig, inr, Load, More, Msg, Page, Text, useApp, useLedgerOpts } from '../ui';
 import { VoucherTable } from './home';
 import { NewLedger } from './masters';
 
@@ -11,13 +11,13 @@ const NAMES: Record<string, [string, string]> = { payment: ['Payment', 'F5'], re
 export function VoucherList() {
   const { base, can, types } = useApp();
   const [type, setType] = useState('');
-  const q = useGet<any>(`${base}/vouchers?limit=200&sort=-date${type ? '&typeId=' + type : ''}`);
+  const q = usePages(`${base}/vouchers?limit=100&sort=-date${type ? '&typeId=' + type : ''}`);
   return (
     <Page title="Vouchers" actions={can('voucher.create') && <a className="btn pri desk" href="#/vouchers/new/payment"><Plus size={18} aria-hidden /> New voucher</a>}>
       <div className="seg" role="group" aria-label="Voucher type" style={{ justifySelf: 'start' }}>
         <button aria-pressed={!type} onClick={() => setType('')}>All</button>{types.map((t) => <button key={t.id} aria-pressed={type === t.id} onClick={() => setType(t.id)}>{t.name}</button>)}
       </div>
-      <div className="sched"><Load q={q}>{(x) => { const v = x.data ?? x; return v.length ? <VoucherTable rows={v} /> : <Empty text="No vouchers here yet." />; }}</Load></div>
+      <div className="sched"><Load q={q}>{(v) => (v.length ? <><VoucherTable rows={v} /><More q={q} /></> : <Empty text="No vouchers here yet." />)}</Load></div>
     </Page>
   );
 }

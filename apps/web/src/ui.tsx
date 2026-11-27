@@ -38,6 +38,8 @@ export function Load<T>({ q, children }: { q: { data?: T; error?: string; reload
   if (q.data === undefined) return <Skeleton />;
   return <>{children(q.data)}</>;
 }
+export const More = ({ q }: { q: { hasMore: boolean; busy: boolean; more: () => void } }) =>
+  (q.hasMore ? <div className="bar" style={{ justifyContent: 'center' }}><button type="button" className="btn" disabled={q.busy} onClick={q.more}>{q.busy ? 'Loading…' : 'Show older'}</button></div> : null);
 export const Empty = ({ text, children }: { text: string; children?: ReactNode }) => <div className="empty"><p>{text}</p>{children}</div>;
 
 // ---------- layout ----------

@@ -164,15 +164,28 @@ export class InvoicesService {
     return withOrgTx(this.db, ctx.orgId, (tx) => this.render(tx, ctx, id));
   }
 
-  list(ctx: RequestCtx, q: Record<string, string | undefined>) {
+  async list(ctx: RequestCtx, q: Record<string, string | undefined>) {
     const kind = q.type as InvoiceKind | undefined;
     if (kind && !KINDS.includes(kind)) throw bad('Unknown type.', 'type');
-    return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
+    const limit = Math.min(Math.max(parseInt(q.limit ?? '200', 10) || 200, 1), 200);
+    let cur: [string, string, string] | null = null;
+    if (q.cursor) {
+      try {
+        const c = JSON.parse(Buffer.from(q.cursor, 'base64url').toString());
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(c[0]) || isNaN(Date.parse(c[1])) || !UUID.test(c[2])) throw 0;
+        cur = [c[0], c[1], c[2]];
+      } catch { throw new AppError('BAD_CURSOR', 'Invalid cursor.', 400, 'cursor'); }
+    }
+    const rows = await withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id')
       .innerJoin('ledgers as l', 'l.id', 'v.party_ledger_id')
       .select(['v.id', 'i.kind', 'v.number', 'v.status', sql<string>`coalesce(i.print_details->'party'->>'name', l.name)`.as('party'), 'i.taxable', 'i.total', 'i.supplier_invoice_no as supplierInvoiceNo',
-        ymd('v.date').as('date'), sql<string>`(i.cgst + i.sgst + i.igst + i.cess)::text`.as('tax')])
+        ymd('v.date').as('date'), sql<string>`(i.cgst + i.sgst + i.igst + i.cess)::text`.as('tax'), sql<string>`v.created_at::text`.as('createdAt')])
       .where('i.company_id', '=', ctx.companyId!).$if(!!kind, (x) => x.where('i.kind', '=', kind!))
-      .orderBy('v.date', 'desc').orderBy('v.created_at', 'desc').limit(200).execute());
+      .$if(!!cur, (x) => x.where(sql<boolean>`(v.date, v.created_at, v.id) < (${cur![0]}::date, ${cur![1]}::timestamptz, ${cur![2]}::uuid)`))
+      .orderBy('v.date', 'desc').orderBy('v.created_at', 'desc').orderBy('v.id', 'desc').limit(limit + 1).execute());
+    const page = rows.slice(0, limit), last = page[page.length - 1];
+    const nextCursor = rows.length > limit ? Buffer.from(JSON.stringify([last.date, last.createdAt, last.id])).toString('base64url') : null;
+    return { data: page.map(({ createdAt, ...r }) => r), meta: { nextCursor } };
   }
 
   // ---------- internals ----------

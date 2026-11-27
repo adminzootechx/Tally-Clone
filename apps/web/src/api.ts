@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly field?: string) { super(message); }
@@ -14,6 +14,10 @@ export function setToken(t: string | null) {
 }
 
 export async function call<T = any>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  return (await send(method, path, body, headers))?.data as T;
+}
+/** The whole reply, for lists that come a page at a time. */
+async function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
   let r: Response;
   try {
     r = await fetch('/api/v1' + path, {
@@ -23,13 +27,38 @@ export async function call<T = any>(method: string, path: string, body?: unknown
   } catch {
     throw new ApiError('OFFLINE', "Can't reach Bahi. Check your connection and try again.", 0);
   }
-  if (r.status === 204) return undefined as T;
+  if (r.status === 204) return undefined;
   const j = await r.json().catch(() => null);
   if (!r.ok) {
     if (r.status === 401 && token && path !== '/auth/login') { setToken(null); location.reload(); }
     throw new ApiError(j?.error?.code ?? 'ERROR', j?.error?.message ?? 'Something went wrong. Please try again.', r.status, j?.error?.field);
   }
-  return j?.data as T;
+  return j;
+}
+
+/** A list that grows with "Show older": loads the first page when `path` changes. */
+export function usePages<T = any>(path: string) {
+  const [s, set] = useState<{ rows?: T[]; next?: string | null; error?: string; path?: string }>({});
+  const [n, again] = useState(0), [busy, setBusy] = useState(false);
+  const current = useRef(path);
+  current.current = path;
+  useEffect(() => {
+    let live = true;
+    send('GET', path).then((j) => live && set({ rows: j.data, next: j.meta?.nextCursor, path }), (e) => live && set({ error: e.message, path }));
+    return () => { live = false; };
+  }, [path, n]);
+  const fresh = s.path === path;
+  const more = async () => {
+    if (!s.next || busy) return;
+    setBusy(true);
+    try {
+      const j = await send('GET', `${path}${path.includes('?') ? '&' : '?'}cursor=${s.next}`);
+      // A reply for a filter the user has since left is dropped.
+      if (current.current === path) set((x) => ({ rows: [...x.rows!, ...j.data], next: j.meta?.nextCursor, path }));
+    } catch (e) { if (current.current === path) set((x) => ({ ...x, error: (e as Error).message })); }
+    setBusy(false);
+  };
+  return { data: fresh ? s.rows : undefined, error: fresh ? s.error : undefined, hasMore: fresh && !!s.next, busy, more, reload: useCallback(() => again((x) => x + 1), []) };
 }
 export const get = <T = any>(p: string) => call<T>('GET', p);
 /** Creates carry an idempotency key made once per form, so a double press or a retry never saves twice. */

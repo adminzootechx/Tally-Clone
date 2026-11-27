@@ -1,5 +1,6 @@
 import { INestApplication, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AuthController } from './auth/auth.controller';
 import { SessionGuard } from './auth/session.guard';
 import { CompaniesController } from './companies/companies.controller';
@@ -32,5 +33,7 @@ export class AppModule {}
 
 /** Shared by main.ts and test helpers so both boot identically. */
 export function configure(app: INestApplication) {
+  // A 5,000-line bank statement is a few megabytes; the framework's default of 100 KB refused a few hundred lines.
+  (app as NestExpressApplication).useBodyParser('json', { limit: '5mb' });
   app.setGlobalPrefix('api/v1');
 }

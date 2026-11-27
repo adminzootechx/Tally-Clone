@@ -1,8 +1,8 @@
 import { CalcLineIn, computeInvoice, computeTds, InvoiceCalc, MoneyError, parseMoney, standardGstRates, toMoneyString } from '@bahi/shared';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, nice, post, today, useGet } from '../api';
-import { Combo, Empty, entryKeys, fig, figOr0, inr, Load, Msg, Page, qty, rate, Select, Text, useApp, useLedgerOpts } from '../ui';
+import { ApiError, nice, post, today, useGet, usePages } from '../api';
+import { Combo, Empty, entryKeys, fig, figOr0, inr, Load, More, Msg, Page, qty, rate, Select, Text, useApp, useLedgerOpts } from '../ui';
 import { NewItem, NewLedger } from './masters';
 import { CancelButton, useDebounced } from './vouchers';
 import { Paper } from './paper';
@@ -14,7 +14,7 @@ const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export function InvoiceList({ kind, side }: { kind: Kind; side: 'sales' | 'purchases' }) {
   const { base, can, go } = useApp();
-  const q = useGet<any[]>(`${base}/invoices?type=${kind}`);
+  const q = usePages(`${base}/invoices?type=${kind}&limit=100`);
   const note = kind === 'credit_note' || kind === 'debit_note';
   return (
     <Page title={side === 'sales' ? 'Sales' : 'Purchases'} actions={can('voucher.create') && <a className="btn pri" href={`#/${side}/new${note ? '/note' : ''}`}><Plus size={18} aria-hidden /> New {TITLE[kind]}</a>}>
@@ -29,7 +29,7 @@ export function InvoiceList({ kind, side }: { kind: Kind; side: 'sales' | 'purch
               <td style={{ whiteSpace: 'nowrap' }}>{nice(r.date)}</td><td style={{ whiteSpace: 'nowrap' }}><a href={`#/${side}/${r.id}`} onClick={(e) => e.stopPropagation()}>{r.number}</a>{r.status === 'cancelled' && <span className="stamp">VOID</span>}</td>
               {kind === 'purchase' && <td className="opt">{r.supplierInvoiceNo}</td>}<td className="strike">{r.party}</td><td className="num strike opt">{fig(r.taxable)}</td><td className="num strike opt">{fig(r.tax)}</td><td className="num strike">{fig(r.total)}</td>
             </tr>))}</tbody>
-        </table></div>) : <Empty text={`No ${TITLE[kind]}s yet.`} />}</Load></div>
+        </table></div>) : <Empty text={`No ${TITLE[kind]}s yet.`} />}</Load><More q={q} /></div>
     </Page>
   );
 }
