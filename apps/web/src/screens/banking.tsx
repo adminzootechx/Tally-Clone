@@ -63,13 +63,13 @@ function Reconcile({ bank, banks }: { bank: { id: string; name: string }; banks:
             <section className="sched" aria-labelledby="st"><div className="sched-h"><h2 id="st">On the statement, not matched</h2><span>{x.lines.length}</span></div>
               {x.lines.length ? <div className="tw"><table><thead><tr><th><span className="sr">Choose</span></th><th>Date</th><th>Description</th><th className="num">Amount</th></tr></thead>
                 <tbody>{x.lines.map((l: any) => <tr key={l.id} className="go" onClick={() => setLine(line === l.id ? null : l.id)}>
-                  <td><input type="radio" name="line" aria-label={`Choose ${l.description ?? 'line'} ${l.amount}`} checked={line === l.id} onChange={() => setLine(l.id)} disabled={!edit} /></td>
+                  <td><input type="radio" name="line" aria-label={`Choose ${l.description ?? 'line'} ${l.amount}`} checked={line === l.id} onClick={(ev) => ev.stopPropagation()} onChange={() => setLine(l.id)} disabled={!edit} /></td>
                   <td style={{ whiteSpace: 'nowrap' }}>{nice(l.date)}</td><td>{l.description}{l.ref && <div className="muted">{l.ref}</div>}</td><td className="num">{signed(l.amount)}</td></tr>)}</tbody></table></div> : <Empty text="Every statement line is matched." />}
             </section>
             <section className="sched" aria-labelledby="bk"><div className="sched-h"><h2 id="bk">In the books, not through the bank</h2><span>{x.entries.length}</span></div>
               {x.entries.length ? <div className="tw"><table><thead><tr><th><span className="sr">Choose</span></th><th>Date</th><th>Voucher</th><th className="num">Amount</th></tr></thead>
                 <tbody>{x.entries.map((e: any) => <tr key={e.id} className="go" onClick={() => edit && setPicked(picked.includes(e.id) ? picked.filter((p) => p !== e.id) : [...picked, e.id])}>
-                  <td><input type="checkbox" aria-label={`Choose ${e.label}`} checked={picked.includes(e.id)} disabled={!edit} onChange={() => undefined} /></td>
+                  <td><input type="checkbox" aria-label={`Choose ${e.label}`} checked={picked.includes(e.id)} disabled={!edit} onClick={(ev) => ev.stopPropagation()} onChange={(ev) => { const checked = ev.target.checked; setPicked((prev) => checked ? [...prev, e.id] : prev.filter((p) => p !== e.id)); }} /></td>
                   <td style={{ whiteSpace: 'nowrap' }}>{nice(e.date)}</td><td><a href={'#/vouchers/' + e.voucherId} onClick={(ev) => ev.stopPropagation()}>{e.label}</a><div className="muted">{e.text}{e.ref ? `, ${e.ref}` : ''}</div></td><td className="num">{signed(e.amount)}</td></tr>)}</tbody></table></div> : <Empty text="Every book entry has gone through the bank." />}
             </section>
           </div>

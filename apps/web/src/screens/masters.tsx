@@ -1,8 +1,8 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useMemo, useRef, useState } from 'react';
-import { ApiError, call, get, nice, post, today, useGet } from '../api';
+import { ApiError, call, get, nice, post, today, useGet, usePages } from '../api';
 import { formatINR, parseMoney } from '@bahi/shared';
-import { Area, Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
+import { Area, Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, More, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
 import { STATES } from '@bahi/shared';
 
 const fyStart = (d: string, m: number) => `${Number(d.slice(5, 7)) >= m ? d.slice(0, 4) : Number(d.slice(0, 4)) - 1}-${String(m).padStart(2, '0')}-01`;
@@ -167,9 +167,19 @@ export function Items() {
         <thead><tr><th>Item</th><th className="opt">HSN</th><th className="num opt">GST %</th><th className="opt">Valued by</th><th className="num">Quantity</th><th className="num opt">Cost rate</th><th className="num">Value</th></tr></thead>
         <tbody>{items.map((i) => { const r = x.rows.find((y: any) => y.itemId === i.id); return <tr key={i.id}><td>{i.name}</td><td className="opt">{i.hsn}</td><td className="num opt">{qty(i.gstRate)}</td><td className="opt">{i.kind === 'service' ? 'Service' : i.valuation === 'fifo' ? 'First in, first out' : 'Average'}</td><td className="num">{r ? `${qty(r.qty)} ${i.unit}` : ''}</td><td className="num opt">{r && Number(r.qty) ? rate(r.rate) : ''}</td><td className="num">{fig(r?.value)}</td></tr>; })}</tbody>
         <tfoot><tr><td>Closing stock</td><td className="opt" colSpan={4} /><td /><td className="num"><span>{inr(x.total)}</span></td></tr></tfoot></table></div> : <Empty text="Add the goods and services you buy and sell.">{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}>New item</button>}</Empty>}</Load></div>
+      {can('report.view') && <StockHistory />}
       {add && <NewItem onClose={() => setAdd(false)} onDone={() => { reloadMasters(); q.reload(); setAdd(false); }} />}
     </Page>
   );
+}
+
+function StockHistory() {
+  const { base } = useApp();
+  const q = usePages<{ id: string; date: string; number: string; kind: string; narration: string | null; status: string }>(`${base}/stock-docs?limit=50`);
+  return <section className="sched" aria-labelledby="stock-history"><div className="sched-h"><h2 id="stock-history">Stock document history</h2></div>
+    <Load q={q}>{(rows) => rows.length ? <><div className="tw"><table><thead><tr><th>Date</th><th>Number</th><th>Type</th><th>Narration</th><th>Status</th></tr></thead>
+      <tbody>{rows.map((d) => <tr key={d.id}><td>{nice(d.date)}</td><td>{d.number}</td><td>{d.kind === 'journal' ? 'Stock journal' : 'Landed cost'}</td><td>{d.narration}</td><td>{d.status === 'cancelled' ? 'Cancelled' : 'Active'}</td></tr>)}</tbody></table></div><More q={q} /></> : <Empty text="No stock documents yet." />}</Load>
+  </section>;
 }
 
 export function NewItem({ name = '', onClose, onDone, onDescribe }: { name?: string; onClose: () => void; onDone: (i: any) => void; onDescribe?: () => void }) {

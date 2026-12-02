@@ -197,10 +197,23 @@ export class StockController {
   }
 
   @Get('stock-docs')
-  docs(@Ctx() ctx: RequestCtx) {
-    return withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('stock_docs')
-      .select(['id', 'kind', 'number', 'narration', 'add_cost as addCost', 'status', sql<string>`to_char(date, 'YYYY-MM-DD')`.as('date')])
-      .where('company_id', '=', ctx.companyId!).orderBy('date', 'desc').orderBy('created_at', 'desc').limit(200).execute());
+  async docs(@Ctx() ctx: RequestCtx, @Query() q: Record<string, string | undefined>) {
+    const limit = Math.min(Math.max(parseInt(q.limit ?? '200', 10) || 200, 1), 200);
+    let cur: [string, string, string] | null = null;
+    if (q.cursor) {
+      try {
+        const c = JSON.parse(Buffer.from(q.cursor, 'base64url').toString());
+        if (!Array.isArray(c) || c.length !== 3 || typeof c[0] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c[0]) || typeof c[1] !== 'string' || isNaN(Date.parse(c[1])) || typeof c[2] !== 'string' || !UUID.test(c[2])) throw 0;
+        cur = [c[0], c[1], c[2]];
+      } catch { throw new AppError('BAD_CURSOR', 'Invalid cursor.', 400, 'cursor'); }
+    }
+    const rows = await withOrgTx(this.db, ctx.orgId, (tx) => tx.selectFrom('stock_docs')
+      .select(['id', 'kind', 'number', 'narration', 'add_cost as addCost', 'status', sql<string>`to_char(date, 'YYYY-MM-DD')`.as('date'), sql<string>`created_at::text`.as('createdAt')])
+      .where('company_id', '=', ctx.companyId!)
+      .$if(!!cur, (x) => x.where(sql<boolean>`(date, created_at, id) < (${cur![0]}::date, ${cur![1]}::timestamptz, ${cur![2]}::uuid)`))
+      .orderBy('date', 'desc').orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit + 1).execute());
+    const page = rows.slice(0, limit), last = page[page.length - 1];
+    return { data: page.map(({ createdAt, ...r }) => r), meta: { nextCursor: rows.length > limit ? Buffer.from(JSON.stringify([last.date, last.createdAt, last.id])).toString('base64url') : null } };
   }
 
   // ---------- report ----------
