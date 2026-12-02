@@ -1,6 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useMemo, useRef, useState } from 'react';
-import { ApiError, call, get, nice, post, today, useGet, usePages } from '../api';
+import { ApiError, call, get, Item, nice, post, today, useGet, usePages } from '../api';
 import { formatINR, parseMoney } from '@bahi/shared';
 import { Area, Combo, Dialog, drcr, Empty, entryKeys, fig, inr, Load, More, Msg, Page, qty, rate, Select, Text, useApp } from '../ui';
 import { STATES } from '@bahi/shared';
@@ -158,17 +158,19 @@ export function Statement({ id }: { id: string }) {
 export function Items() {
   const { base, items, can, reloadMasters } = useApp();
   const [asOf, setAsOf] = useState(today()), [add, setAdd] = useState(false);
+  const [editing, setEditing] = useState<Item | null>(null);
   const q = useGet<any>(can('report.view') && asOf ? `${base}/reports/stock?asOf=${asOf}` : null);
   return (
     <Page title="Stock" lead="Quantity and value at cost. The total is the closing stock in your Balance Sheet."
       actions={<>{can('voucher.create') && <a className="btn" href="#/stock/journal">Make or adjust stock</a>}{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New item</button>}</>}>
       <div style={{ maxWidth: 220 }}><Text label="As at" type="date" value={asOf} set={setAsOf} /></div>
       <div className="sched"><Load q={q}>{(x) => x.rows.length || items.length ? <div className="tw"><table>
-        <thead><tr><th>Item</th><th className="opt">HSN</th><th className="num opt">GST %</th><th className="opt">Valued by</th><th className="num">Quantity</th><th className="num opt">Cost rate</th><th className="num">Value</th></tr></thead>
-        <tbody>{items.map((i) => { const r = x.rows.find((y: any) => y.itemId === i.id); return <tr key={i.id}><td>{i.name}</td><td className="opt">{i.hsn}</td><td className="num opt">{qty(i.gstRate)}</td><td className="opt">{i.kind === 'service' ? 'Service' : i.valuation === 'fifo' ? 'First in, first out' : 'Average'}</td><td className="num">{r ? `${qty(r.qty)} ${i.unit}` : ''}</td><td className="num opt">{r && Number(r.qty) ? rate(r.rate) : ''}</td><td className="num">{fig(r?.value)}</td></tr>; })}</tbody>
-        <tfoot><tr><td>Closing stock</td><td className="opt" colSpan={4} /><td /><td className="num"><span>{inr(x.total)}</span></td></tr></tfoot></table></div> : <Empty text="Add the goods and services you buy and sell.">{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}>New item</button>}</Empty>}</Load></div>
+        <thead><tr><th>Item</th><th className="opt">HSN</th><th className="num opt">GST %</th><th className="opt">Valued by</th><th className="num">Quantity</th><th className="num opt">Cost rate</th><th className="num">Value</th>{can('masters.manage') && <th><span className="sr">Actions</span></th>}</tr></thead>
+        <tbody>{items.map((i) => { const r = x.rows.find((y: any) => y.itemId === i.id); return <tr key={i.id}><td>{i.name}{!i.active && <span className="muted"> (inactive)</span>}</td><td className="opt">{i.hsn}</td><td className="num opt">{qty(i.gstRate)}</td><td className="opt">{i.kind === 'service' ? 'Service' : i.valuation === 'fifo' ? 'First in, first out' : 'Average'}</td><td className="num">{r ? `${qty(r.qty)} ${i.unit}` : ''}</td><td className="num opt">{r && Number(r.qty) ? rate(r.rate) : ''}</td><td className="num">{fig(r?.value)}</td>{can('masters.manage') && <td><button type="button" className="btn" onClick={() => setEditing(i)} aria-label={`Edit ${i.name}`}>Edit</button></td>}</tr>; })}</tbody>
+        <tfoot><tr><td>Closing stock</td><td className="opt" colSpan={4} /><td /><td className="num"><span>{inr(x.total)}</span></td>{can('masters.manage') && <td />}</tr></tfoot></table></div> : <Empty text="Add the goods and services you buy and sell.">{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}>New item</button>}</Empty>}</Load></div>
       {can('report.view') && <StockHistory />}
       {add && <NewItem onClose={() => setAdd(false)} onDone={() => { reloadMasters(); q.reload(); setAdd(false); }} />}
+      {editing && <NewItem item={editing} onClose={() => setEditing(null)} onDone={() => { reloadMasters(); q.reload(); setEditing(null); }} />}
     </Page>
   );
 }
@@ -182,9 +184,9 @@ function StockHistory() {
   </section>;
 }
 
-export function NewItem({ name = '', onClose, onDone, onDescribe }: { name?: string; onClose: () => void; onDone: (i: any) => void; onDescribe?: () => void }) {
+export function NewItem({ name = '', item, onClose, onDone, onDescribe }: { name?: string; item?: Item; onClose: () => void; onDone: (i: any) => void; onDescribe?: () => void }) {
   const { base } = useApp();
-  const [f, set] = useState({ name, kind: 'goods', unit: 'pcs', hsn: '', gstRate: '18', cessRate: '', valuation: 'average', openingQty: '', openingValue: '' });
+  const [f, set] = useState({ name: item?.name ?? name, kind: item?.kind ?? 'goods', unit: item?.unit ?? 'pcs', hsn: item?.hsn ?? '', gstRate: item?.gstRate ?? '18', cessRate: item?.cessRate ?? '', valuation: item?.valuation ?? 'average', openingQty: item?.openingQty ?? '', openingValue: item?.openingValue ?? '', active: item?.active ?? true });
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const up = (p: Partial<typeof f>) => set({ ...f, ...p });
   const e = (k: string) => (err?.field === k ? err.message : undefined);
@@ -192,16 +194,17 @@ export function NewItem({ name = '', onClose, onDone, onDescribe }: { name?: str
   const save = async (ev?: FormEvent) => {
     ev?.preventDefault();
     setBusy(true); setErr(null);
-    try { onDone(await post(`${base}/items`, { ...f, ...(goods ? {} : { openingQty: '', openingValue: '' }) })); } catch (x) { setErr(x as ApiError); setBusy(false); }
+    try { const body = { ...f, ...(goods ? {} : { openingQty: '', openingValue: '' }) }; onDone(item ? await call('PATCH', `${base}/items/${item.id}`, body) : await post(`${base}/items`, body)); } catch (x) { setErr(x as ApiError); setBusy(false); }
   };
   return (
-    <Dialog title="New item" onClose={onClose}>
+    <Dialog title={item ? 'Edit item' : 'New item'} onClose={onClose}>
       <form style={{ display: 'grid', gap: 16 }} onSubmit={save} onKeyDown={entryKeys(save)} noValidate>
         {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
         <Text label="Name" value={f.name} set={(v) => up({ name: v })} error={e('name')} autoFocus />
         <div className="grid"><Select label="Kind" value={f.kind} set={(v) => up({ kind: v })} options={[['goods', 'Goods (stock is counted)'], ['service', 'Service']]} /><Text label="Unit" value={f.unit} set={(v) => up({ unit: v })} error={e('unit')} maxLength={12} hint="pcs, kg, g, hour" />
           <Text label={goods ? 'HSN' : 'SAC'} inputMode="numeric" value={f.hsn} set={(v) => up({ hsn: v })} error={e('hsn')} maxLength={8} /><Text label="GST %" inputMode="decimal" value={f.gstRate} set={(v) => up({ gstRate: v })} error={e('gstRate')} />
           {goods && <><Select label="Cost by" value={f.valuation} set={(v) => up({ valuation: v })} options={[['average', 'Average cost'], ['fifo', 'First in, first out']]} /><Text label="Opening quantity" inputMode="decimal" value={f.openingQty} set={(v) => up({ openingQty: v })} error={e('openingQty')} /><Text label="Opening value" inputMode="decimal" value={f.openingValue} set={(v) => up({ openingValue: v })} error={e('openingValue')} /></>}</div>
+        {item && <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => up({ active: e.target.checked })} /> Active (available for new entries)</label>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>{onDescribe && <button type="button" className="btn" onClick={onDescribe}>Use as description only</button>}<button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save item</button></div>
       </form>
     </Dialog>
