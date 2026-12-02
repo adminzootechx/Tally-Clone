@@ -29,3 +29,16 @@ it('pages through same-day stock documents without duplicates and rejects invali
   expect(bad.status).toBe(400);
   expect(bad.body.error.code).toBe('BAD_CURSOR');
 });
+
+it('cancels a stock adjustment, restores stock and retains its history', async () => {
+  const c = await buildGstCo(app);
+  const item = await c.item('Adjustable stock', 'pcs', { openingQty: '10', openingValue: '100.00' });
+  const doc = await c.ok('/stock-journals', { date: '2026-05-01', consume: [{ itemId: item, qty: '3' }] });
+  const quantity = async () => (await c.get('/reports/stock?asOf=2026-05-01')).rows.find((r: any) => r.itemId === item).qty;
+  expect(await quantity()).toBe('7');
+  const cancelled = await c.send(`/stock-docs/${doc.id}/cancel`, {});
+  expect(cancelled.status).toBe(200);
+  expect(await quantity()).toBe('10');
+  expect((await c.get('/stock-docs')).find((d: any) => d.id === doc.id).status).toBe('cancelled');
+  expect((await c.send(`/stock-docs/${doc.id}/cancel`, {})).body.error.code).toBe('VOUCHER_CANCELLED');
+});

@@ -168,19 +168,33 @@ export function Items() {
         <thead><tr><th>Item</th><th className="opt">HSN</th><th className="num opt">GST %</th><th className="opt">Valued by</th><th className="num">Quantity</th><th className="num opt">Cost rate</th><th className="num">Value</th>{can('masters.manage') && <th><span className="sr">Actions</span></th>}</tr></thead>
         <tbody>{items.map((i) => { const r = x.rows.find((y: any) => y.itemId === i.id); return <tr key={i.id}><td>{i.name}{!i.active && <span className="muted"> (inactive)</span>}</td><td className="opt">{i.hsn}</td><td className="num opt">{qty(i.gstRate)}</td><td className="opt">{i.kind === 'service' ? 'Service' : i.valuation === 'fifo' ? 'First in, first out' : 'Average'}</td><td className="num">{r ? `${qty(r.qty)} ${i.unit}` : ''}</td><td className="num opt">{r && Number(r.qty) ? rate(r.rate) : ''}</td><td className="num">{fig(r?.value)}</td>{can('masters.manage') && <td><button type="button" className="btn" onClick={() => setEditing(i)} aria-label={`Edit ${i.name}`}>Edit</button></td>}</tr>; })}</tbody>
         <tfoot><tr><td>Closing stock</td><td className="opt" colSpan={4} /><td /><td className="num"><span>{inr(x.total)}</span></td>{can('masters.manage') && <td />}</tr></tfoot></table></div> : <Empty text="Add the goods and services you buy and sell.">{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}>New item</button>}</Empty>}</Load></div>
-      {can('report.view') && <StockHistory />}
+      {can('report.view') && <StockHistory onChanged={q.reload} />}
       {add && <NewItem onClose={() => setAdd(false)} onDone={() => { reloadMasters(); q.reload(); setAdd(false); }} />}
       {editing && <NewItem item={editing} onClose={() => setEditing(null)} onDone={() => { reloadMasters(); q.reload(); setEditing(null); }} />}
     </Page>
   );
 }
 
-function StockHistory() {
-  const { base } = useApp();
+function StockHistory({ onChanged }: { onChanged: () => void }) {
+  const { base, can } = useApp();
+  const [selected, setSelected] = useState<{ id: string; number: string } | null>(null);
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const q = usePages<{ id: string; date: string; number: string; kind: string; narration: string | null; status: string }>(`${base}/stock-docs?limit=50`);
+  const cancel = async () => {
+    if (!selected || busy) return;
+    setBusy(true); setError('');
+    try { await call('POST', `${base}/stock-docs/${selected.id}/cancel`, {}); setSelected(null); q.reload(); onChanged(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
   return <section className="sched" aria-labelledby="stock-history"><div className="sched-h"><h2 id="stock-history">Stock document history</h2></div>
-    <Load q={q}>{(rows) => rows.length ? <><div className="tw"><table><thead><tr><th>Date</th><th>Number</th><th>Type</th><th>Narration</th><th>Status</th></tr></thead>
-      <tbody>{rows.map((d) => <tr key={d.id}><td>{nice(d.date)}</td><td>{d.number}</td><td>{d.kind === 'journal' ? 'Stock journal' : 'Landed cost'}</td><td>{d.narration}</td><td>{d.status === 'cancelled' ? 'Cancelled' : 'Active'}</td></tr>)}</tbody></table></div><More q={q} /></> : <Empty text="No stock documents yet." />}</Load>
+    <Load q={q}>{(rows) => rows.length ? <><div className="tw"><table><thead><tr><th>Date</th><th>Number</th><th>Type</th><th>Narration</th><th>Status</th>{can('voucher.cancel') && <th><span className="sr">Actions</span></th>}</tr></thead>
+      <tbody>{rows.map((d) => <tr key={d.id}><td>{nice(d.date)}</td><td>{d.number}</td><td>{d.kind === 'journal' ? 'Stock journal' : 'Landed cost'}</td><td>{d.narration}</td><td>{d.status === 'cancelled' ? 'Cancelled' : 'Active'}</td>{can('voucher.cancel') && <td>{d.status === 'active' && <button type="button" className="btn" onClick={() => { setError(''); setSelected(d); }} aria-label={`Cancel ${d.number}`}>Cancel</button>}</td>}</tr>)}</tbody></table></div><More q={q} /></> : <Empty text="No stock documents yet." />}</Load>
+    {selected && <Dialog title={`Cancel ${selected.number}?`} onClose={() => { if (!busy) setSelected(null); }}>
+      <p>Cancel this stock document? Its stock and valuation effects will be reversed. The document will remain in the history.</p>
+      {error && <Msg kind="bad">{error}</Msg>}
+      <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" disabled={busy} onClick={() => setSelected(null)}>Keep document</button><button type="button" className="btn warn" disabled={busy} onClick={cancel}>{busy ? 'Cancelling…' : 'Cancel document'}</button></div>
+    </Dialog>}
   </section>;
 }
 
