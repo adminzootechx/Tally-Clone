@@ -121,6 +121,29 @@ export interface BankStatementLinesTable {
   amount: string; balance: string | null; line_key: Buffer; imported_by: string | null; imported_at: Ts;
 }
 export interface BankMatchesTable { org_id: string; company_id: string; line_id: string; entry_id: string }
+export interface ProformaNumberSeqTable {
+  org_id: string; company_id: string; fy: string; next_no: Generated<number>;
+}
+export interface ProformaInvoicesTable {
+  id: Id; org_id: string; company_id: string; number: string; fy: string; date: string;
+  valid_until: string | null; due_date: string | null; status: Generated<'open' | 'converted' | 'cancelled'>;
+  party_ledger_id: string; gst_registration_id: string | null; supplier_state: string | null; place_of_supply: string | null;
+  inter_state: boolean; reverse_charge: boolean; supply_type: Generated<SupplyType>; party_gstin: string | null;
+  round_to_rupee: Generated<boolean>; narration: string | null;
+  taxable: string; cgst: string; sgst: string; igst: string; cess: string; round_off: string; total: string;
+  print_details: ColumnType<PrintDetails | null, string | null, string | null>;
+  entered: ColumnType<unknown, string | null, string | null>;
+  converted_voucher_id: string | null; converted_at: Ts | null;
+  idempotency_key: string | null; created_by_user_id: string | null;
+  created_at: Ts; updated_at: Ts; version: Generated<number>;
+}
+export interface ProformaInvoiceLinesTable {
+  id: Id; org_id: string; company_id: string; proforma_id: string; line_no: number;
+  item_id: string | null; ledger_id: string; description: string | null; hsn: string | null;
+  qty: string | null; unit: string | null; rate: string | null;
+  gross: string; discount: string; taxable: string; gst_rate: string; cess_rate: string;
+  cgst: string; sgst: string; igst: string; cess: string;
+}
 
 export interface DB {
   orgs: OrgsTable;
@@ -145,4 +168,7 @@ export interface DB {
   stock_moves: StockMovesTable;
   bank_statement_lines: BankStatementLinesTable;
   bank_matches: BankMatchesTable;
+  proforma_number_seq: ProformaNumberSeqTable;
+  proforma_invoices: ProformaInvoicesTable;
+  proforma_invoice_lines: ProformaInvoiceLinesTable;
 }

@@ -2,7 +2,7 @@ import { amountInWords, formatINR, hsnSummary, isExport, isZeroRated, STATES, st
 import { figOr0, qty, rate, useApp } from '../ui';
 import { nice } from '../api';
 
-const TITLE: Record<string, string> = { credit_note: 'Credit note', debit_note: 'Debit note' };
+const TITLE: Record<string, string> = { credit_note: 'Credit note', debit_note: 'Debit note', proforma: 'Proforma invoice' };
 const state = (code?: string | null) => (code ? `${STATES[code] ?? code} (${code})` : '');
 const taxed = (v: any) => [v.cgst, v.sgst, v.igst, v.cess].some((x) => Number(x));
 /** The statement an invoice to a SEZ or abroad has to carry (CGST Rules, rule 46). */
@@ -32,15 +32,21 @@ export function Paper({ v }: { v: any }) {
   const hasDiscount = v.lines.some((l: any) => Number(l.discount));
   // A registered seller's sale with no taxable line at all goes out as a bill of supply.
   const supplyOnly = v.type === 'sales' && type === 'regular' && !!from.gstin && v.lines.every((l: any) => !Number(l.gstRate) && !Number(l.cessRate));
+  const proforma = v.type === 'proforma';
   const title = TITLE[v.type] ?? (supplyOnly ? 'Bill of supply' : taxed(v) || isZeroRated(type) ? 'Tax invoice' : 'Invoice');
   const rateOf = (rate: string, key: string) => (key === 'cess' ? '' : type === 'sez_wop' || type === 'export_wop' ? '0% ' : `${key === 'igst' ? rate : String(Number(rate) / 2)}% `);
   return (
     <article className="paper">
-      <header><h1>{title}{v.status === 'cancelled' && <span className="stamp">CANCELLED</span>}</h1>{isZeroRated(type) && <p className="paper-endorse">{ENDORSEMENT(type)}</p>}</header>
+      <header>
+        <h1>{title}{v.status === 'cancelled' && <span className="stamp">CANCELLED</span>}</h1>
+        {proforma && <p className="paper-endorse">Not a tax invoice · No accounting or input tax credit effect</p>}
+        {isZeroRated(type) && <p className="paper-endorse">{ENDORSEMENT(type)}</p>}
+      </header>
       <div className="paper-two">
         <Who label="From" p={from} contact />
         <dl>
           <dt>Number</dt><dd>{v.number}</dd><dt>Date</dt><dd>{nice(v.date)}</dd>
+          {v.validUntil && <><dt>Valid until</dt><dd>{nice(v.validUntil)}</dd></>}
           {v.against && <><dt>Against invoice</dt><dd>{v.against.number}, {nice(v.against.date)}</dd></>}
           {isExport(type) ? <><dt>Place of supply</dt><dd>Outside India</dd></> : v.placeOfSupply && <><dt>Place of supply</dt><dd>{state(v.placeOfSupply)}</dd></>}
           {type === 'deemed_export' && <><dt>Type of supply</dt><dd>Deemed export</dd></>}
@@ -70,8 +76,8 @@ export function Paper({ v }: { v: any }) {
       {v.narration && <p>{v.narration}</p>}
       <div className="paper-two paper-keep">
         <div>
-          {v.type === 'sales' && v.print?.bankDetails && <><div className="paper-lbl">Pay to</div><div className="paper-lines">{v.print.bankDetails}</div></>}
-          {v.print?.terms && v.type === 'sales' && <><div className="paper-lbl">Terms</div><div className="paper-lines">{v.print.terms}</div></>}
+          {(v.type === 'sales' || proforma) && v.print?.bankDetails && <><div className="paper-lbl">Pay to</div><div className="paper-lines">{v.print.bankDetails}</div></>}
+          {v.print?.terms && (v.type === 'sales' || proforma) && <><div className="paper-lbl">Terms</div><div className="paper-lines">{v.print.terms}</div></>}
         </div>
         <div className="paper-sign"><div>For {from.name}</div><div>Authorised signatory</div></div>
       </div>

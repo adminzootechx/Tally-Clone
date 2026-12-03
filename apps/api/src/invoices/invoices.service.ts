@@ -4,6 +4,7 @@ import {
 } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
+import { recordEdit } from '../audit/edit-log';
 import type { RequestCtx } from '../auth/current';
 import { PERMISSIONS } from '../auth/permissions';
 import { AppError } from '../common/app-error';
@@ -14,7 +15,7 @@ import type { InvoiceKind, PrintDetails } from '../db/schema';
 import { withOrgTx } from '../db/tx';
 import { assertStock } from '../stock/stock.service';
 import type { BillIn } from '../vouchers/dto';
-import { PostingService } from '../vouchers/posting.service';
+import { Company as PostingCompany, PostingService } from '../vouchers/posting.service';
 import { mapDbError } from '../vouchers/rules';
 
 type Tx = Transaction<DB>;
@@ -26,67 +27,102 @@ const billName = (no: string, fy: string) => `${no} (${fy})`;
 const bad = (m: string, f?: string) => new AppError('BAD_REQUEST', m, 400, f);
 const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
 
-type Line = CalcLineIn & { itemId?: string; ledgerId: string; description?: string; hsn?: string; unit?: string; itcEligible: boolean };
-interface Input {
+export type InvoiceLineIn = CalcLineIn & { itemId?: string; ledgerId: string; description?: string; hsn?: string; unit?: string; itcEligible: boolean };
+export interface InvoiceInput {
   kind: InvoiceKind; date: string; partyLedgerId: string; gstRegistrationId?: string; placeOfSupply?: string; reverseCharge: boolean;
   roundToRupee: boolean; narration?: string; supplierInvoiceNo?: string; supplierInvoiceDate?: string; againstVoucherId?: string;
-  dueDate?: string; supplyType: SupplyType; tdsRate?: string; tdsSection?: string; tdsCode?: string; replacesVoucherId?: string; lines: Line[];
+  dueDate?: string; supplyType: SupplyType; tdsRate?: string; tdsSection?: string; tdsCode?: string; replacesVoucherId?: string;
+  proformaInvoiceId?: string; lines: InvoiceLineIn[];
+}
+export interface ProformaInput extends Omit<InvoiceInput, 'kind' | 'supplierInvoiceNo' | 'supplierInvoiceDate' | 'againstVoucherId' | 'tdsRate' | 'tdsSection' | 'tdsCode' | 'replacesVoucherId' | 'proformaInvoiceId'> {
+  kind: 'sales';
+  validUntil?: string;
 }
 
-function parse(b: any): Input {
-  if (!b || typeof b !== 'object') throw bad('Send an invoice.');
-  if (!KINDS.includes(b.type)) throw bad('type must be sales, purchase, credit_note or debit_note.', 'type');
-  const id = (v: unknown, f: string, req = false) => {
-    if (v === undefined || v === null || v === '') { if (req) throw bad('This is required.', f); return undefined; }
-    if (typeof v !== 'string' || !UUID.test(v)) throw bad('Choose from the list.', f);
-    return v;
-  };
-  const text = (v: unknown, f: string, max: number) => {
-    if (v === undefined || v === null || v === '') return undefined;
-    if (typeof v !== 'string' || v.length > max) throw bad(`${f} must be text up to ${max} characters.`, f);
-    return v.trim() || undefined;
-  };
-  const flag = (v: unknown, f: string, d: boolean) => {
-    if (v === undefined) return d;
-    if (typeof v !== 'boolean') throw bad(`${f} must be true or false.`, f);
-    return v;
-  };
-  const state = text(b.placeOfSupply, 'placeOfSupply', 2);
+const idOpt = (v: unknown, f: string, req = false) => {
+  if (v === undefined || v === null || v === '') { if (req) throw bad('This is required.', f); return undefined; }
+  if (typeof v !== 'string' || !UUID.test(v)) throw bad('Choose from the list.', f);
+  return v;
+};
+const textOpt = (v: unknown, f: string, max: number) => {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || v.length > max) throw bad(`${f} must be text up to ${max} characters.`, f);
+  return v.trim() || undefined;
+};
+const flagOpt = (v: unknown, f: string, d: boolean) => {
+  if (v === undefined) return d;
+  if (typeof v !== 'boolean') throw bad(`${f} must be true or false.`, f);
+  return v;
+};
+
+function parseCommon(b: any, kind: InvoiceKind, outwardOnly: boolean) {
+  const state = textOpt(b.placeOfSupply, 'placeOfSupply', 2);
   if (state && !(/^\d{2}$/.test(state) && +state >= 1 && +state <= 38)) throw new AppError('INVALID_STATE', 'Enter a valid GST state code (01 to 38).', 400, 'placeOfSupply');
   if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > 500) throw bad('Add between 1 and 500 lines.', 'lines');
-  const purchase = b.type === 'purchase';
   const supplyType: SupplyType = b.supplyType === undefined || b.supplyType === null || b.supplyType === '' ? 'regular' : b.supplyType;
   if (!SUPPLY_TYPES.includes(supplyType)) throw bad('Choose a type of supply from the list.', 'supplyType');
-  if (supplyType !== 'regular' && b.type !== 'sales' && b.type !== 'credit_note') throw bad('Only sales and credit notes can be SEZ, export or deemed export.', 'supplyType');
+  if (supplyType !== 'regular' && kind !== 'sales' && kind !== 'credit_note') throw bad('Only sales and credit notes can be SEZ, export or deemed export.', 'supplyType');
   if (supplyType !== 'regular' && b.reverseCharge === true) throw bad("Reverse charge doesn't apply to SEZ, export or deemed export sales here.", 'reverseCharge');
-  const tdsRate = purchase ? text(b.tdsRate, 'tdsRate', 10) : undefined;
-  const tdsRef = (k: 'tdsSection' | 'tdsCode', max: number) => {
-    const v = purchase ? text(b[k], k, max) : undefined;
-    if (v && !/^[0-9A-Za-z()./-]+$/.test(v)) throw bad('Use letters, numbers, brackets, dots, slashes or hyphens, with no spaces.', k);
-    if (v && !tdsRate) throw bad('Enter the TDS rate too.', 'tdsRate');
-    return v;
-  };
+  const date = isoDate(b.date, 'date');
   return {
-    supplyType, kind: b.type, date: isoDate(b.date, 'date'), partyLedgerId: id(b.partyLedgerId, 'partyLedgerId', true)!,
-    gstRegistrationId: id(b.gstRegistrationId, 'gstRegistrationId'), placeOfSupply: state,
-    reverseCharge: flag(b.reverseCharge, 'reverseCharge', false), roundToRupee: flag(b.roundToRupee, 'roundToRupee', false),
-    narration: text(b.narration, 'narration', 1000), supplierInvoiceNo: purchase ? text(b.supplierInvoiceNo, 'supplierInvoiceNo', 50) : undefined,
-    supplierInvoiceDate: purchase && b.supplierInvoiceDate ? isoDate(b.supplierInvoiceDate, 'supplierInvoiceDate') : undefined,
-    againstVoucherId: id(b.againstVoucherId, 'againstVoucherId'), dueDate: b.dueDate ? isoDate(b.dueDate, 'dueDate') : undefined,
-    tdsRate, tdsSection: tdsRef('tdsSection', 20), tdsCode: tdsRef('tdsCode', 10), replacesVoucherId: id(b.replacesVoucherId, 'replacesVoucherId'),
-    lines: b.lines.map((l: any, i: number): Line => {
+    kind, date, partyLedgerId: idOpt(b.partyLedgerId, 'partyLedgerId', true)!,
+    gstRegistrationId: idOpt(b.gstRegistrationId, 'gstRegistrationId'), placeOfSupply: state,
+    reverseCharge: flagOpt(b.reverseCharge, 'reverseCharge', false),
+    roundToRupee: flagOpt(b.roundToRupee, 'roundToRupee', outwardOnly ? true : false),
+    narration: textOpt(b.narration, 'narration', 1000),
+    dueDate: b.dueDate ? isoDate(b.dueDate, 'dueDate') : undefined,
+    supplyType,
+    lines: b.lines.map((l: any, i: number): InvoiceLineIn => {
       const f = `lines[${i}]`;
       if (!l || typeof l !== 'object') throw bad('Each line must be an object.', f);
       const s = (k: string) => (l[k] === undefined || l[k] === null || l[k] === '' ? undefined : l[k]);
       return {
-        itemId: id(l.itemId, `${f}.itemId`), ledgerId: id(l.ledgerId, `${f}.ledgerId`, true)!,
-        description: text(l.description, `${f}.description`, 500), hsn: text(l.hsn, `${f}.hsn`, 8), unit: text(l.unit, `${f}.unit`, 12),
+        itemId: idOpt(l.itemId, `${f}.itemId`), ledgerId: idOpt(l.ledgerId, `${f}.ledgerId`, true)!,
+        description: textOpt(l.description, `${f}.description`, 500), hsn: textOpt(l.hsn, `${f}.hsn`, 8), unit: textOpt(l.unit, `${f}.unit`, 12),
         qty: s('qty'), rate: s('rate'), amount: s('amount'), discountPct: s('discountPct'), discountAmount: s('discountAmount'),
-        gstRate: l.gstRate ?? '0', cessRate: s('cessRate'), taxInclusive: flag(l.taxInclusive, `${f}.taxInclusive`, false),
-        itcEligible: flag(l.itcEligible, `${f}.itcEligible`, true),
+        gstRate: l.gstRate ?? '0', cessRate: s('cessRate'), taxInclusive: flagOpt(l.taxInclusive, `${f}.taxInclusive`, false),
+        itcEligible: outwardOnly ? true : flagOpt(l.itcEligible, `${f}.itcEligible`, true),
       };
     }),
   };
+}
+
+function parse(b: any): InvoiceInput {
+  if (!b || typeof b !== 'object') throw bad('Send an invoice.');
+  if (!KINDS.includes(b.type)) throw bad('type must be sales, purchase, credit_note or debit_note.', 'type');
+  const common = parseCommon(b, b.type, false);
+  const purchase = b.type === 'purchase';
+  const tdsRate = purchase ? textOpt(b.tdsRate, 'tdsRate', 10) : undefined;
+  const tdsRef = (k: 'tdsSection' | 'tdsCode', max: number) => {
+    const v = purchase ? textOpt(b[k], k, max) : undefined;
+    if (v && !/^[0-9A-Za-z()./-]+$/.test(v)) throw bad('Use letters, numbers, brackets, dots, slashes or hyphens, with no spaces.', k);
+    if (v && !tdsRate) throw bad('Enter the TDS rate too.', 'tdsRate');
+    return v;
+  };
+  const proformaInvoiceId = idOpt(b.proformaInvoiceId, 'proformaInvoiceId');
+  if (proformaInvoiceId && b.type !== 'sales') throw bad('Only a sales invoice can be created from a proforma invoice.', 'proformaInvoiceId');
+  return {
+    ...common,
+    supplierInvoiceNo: purchase ? textOpt(b.supplierInvoiceNo, 'supplierInvoiceNo', 50) : undefined,
+    supplierInvoiceDate: purchase && b.supplierInvoiceDate ? isoDate(b.supplierInvoiceDate, 'supplierInvoiceDate') : undefined,
+    againstVoucherId: idOpt(b.againstVoucherId, 'againstVoucherId'),
+    tdsRate, tdsSection: tdsRef('tdsSection', 20), tdsCode: tdsRef('tdsCode', 10),
+    replacesVoucherId: idOpt(b.replacesVoucherId, 'replacesVoucherId'),
+    proformaInvoiceId,
+  };
+}
+
+export function parseProformaInput(b: any): ProformaInput {
+  if (!b || typeof b !== 'object') throw bad('Send a proforma invoice.');
+  if (b.type !== undefined && b.type !== 'proforma' && b.type !== 'sales') {
+    throw bad('type must be proforma.', 'type');
+  }
+  const common = parseCommon(b, 'sales', true);
+  const validUntil = b.validUntil ? isoDate(b.validUntil, 'validUntil') : undefined;
+  if (validUntil && validUntil < common.date) {
+    throw bad("Valid until can't be earlier than the proforma invoice date.", 'validUntil');
+  }
+  return { ...common, validUntil };
 }
 const money = <T>(fn: () => T): T => {
   try { return fn(); } catch (e) {
@@ -105,62 +141,89 @@ export class InvoicesService {
   preview(ctx: RequestCtx, body: unknown) {
     const a = parse(body);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      const p = await this.resolve(tx, ctx, a);
+      const p = await this.resolveInvoice(tx, ctx, a);
       return { interState: p.interState, placeOfSupply: p.pos ?? null, taxBreakup: breakupOf(p.calc, a.lines, p.interState), ...p.calc, tds: p.tds, payable: p.payable, warnings: p.warnings, entries: await this.entryView(tx, p, a) };
     });
   }
 
   async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
     if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
-    const a = parse(body), companyId = ctx.companyId!;
+    const a = parse(body);
     try {
       return await withOrgTx(this.db, ctx.orgId, async (tx) => {
         const co = await this.posting.lockCompany(tx, ctx);
-        const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
-        if (seen) return { created: false, invoice: await this.render(tx, ctx, seen.id) };
-        // The old one goes first, so bills, stock, credit and duplicate checks all see the books without it.
-        if (a.replacesVoucherId) await this.cancelReplaced(tx, ctx, co, a);
-        const p = await this.resolve(tx, ctx, a);
-        if (p.over?.blocks) throw new AppError('CREDIT_LIMIT_EXCEEDED', p.over.words, 409, 'partyLedgerId');
-        const fy = fyOf(a.date, co.fyStartMonth).label;
-        await this.checkDuplicate(tx, ctx, a, fy);
-        const typeId = await this.typeFor(tx, ctx, a);
-        const billRef = await this.refBill(tx, ctx, a, p.payable);
-        const v = await this.posting.postDraft(tx, ctx, co, {
-          typeId, date: a.date, narration: a.narration, partyLedgerId: a.partyLedgerId, gstRegistrationId: a.gstRegistrationId,
-          placeOfSupply: p.pos, mode: 'invoice', idempotencyKey: key,
-          lines: (number) => p.entries.map((e, i) => (i === 0 && p.party.billwise
-            ? { ...e, bills: billRef ?? [{ kind: 'new_ref', billName: billName(a.supplierInvoiceNo ?? number, fy), dueDate: a.dueDate, amount: p.payable } as BillIn] } : e)),
-        });
-        const t = p.calc.totals;
-        const print = await this.printDetails(tx, ctx, a, p.party);
-        await tx.insertInto('invoices').values({
-          print_details: JSON.stringify(print),
-          entered: JSON.stringify({ ...a, replacesVoucherId: undefined }), replaces_voucher_id: a.replacesVoucherId ?? null,
-          tds_section: p.tds ? a.tdsSection ?? null : null, tds_code: p.tds ? a.tdsCode ?? null : null,
-          voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
-          supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge, supply_type: a.supplyType,
-          party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
-          bill_name: billName(a.supplierInvoiceNo ?? v.number, fy),
-          against_voucher_id: a.againstVoucherId ?? null, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess,
-          round_off: t.roundOff, total: t.grandTotal, tds_rate: p.tds ? a.tdsRate! : null, tds_amount: p.tds ?? '0.00',
-        }).execute();
-        await tx.insertInto('invoice_lines').values(a.lines.map((l, i) => {
-          const c = p.calc.lines[i], it = l.itemId ? p.items.get(l.itemId)! : undefined;
-          return {
-            org_id: ctx.orgId, company_id: companyId, voucher_id: v.id, line_no: i + 1, item_id: l.itemId ?? null, ledger_id: l.ledgerId,
-            description: l.description ?? it?.name ?? null, hsn: l.hsn ?? it?.hsn ?? null, qty: l.qty ?? null, unit: l.unit ?? it?.unit ?? null,
-            rate: l.rate ?? null, gross: c.gross, discount: c.discount, taxable: c.taxable, gst_rate: l.gstRate, cess_rate: l.cessRate ?? '0',
-            cgst: c.cgst, sgst: c.sgst, igst: c.igst, cess: c.cess, itc_eligible: l.itcEligible,
-          };
-        })).execute();
-        await this.moveStock(tx, ctx, a, v.id, p);
-        if (a.replacesVoucherId) await assertStock(tx, companyId);
-        return { created: true, invoice: { ...(await this.render(tx, ctx, v.id)), warnings: p.warnings } };
+        return this.createInTx(tx, ctx, co, a, key);
       });
     } catch (e) {
       return mapDbError(e);
     }
+  }
+
+  /** Creates a real posted invoice inside the caller's transaction (call lockCompany first). */
+  async createInTx(tx: Tx, ctx: RequestCtx, co: PostingCompany, a: InvoiceInput, key: string) {
+    const companyId = ctx.companyId!;
+    const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
+    if (seen) return { created: false, invoice: await this.render(tx, ctx, seen.id) };
+
+    let proformaRow: { id: string; number: string; status: string } | undefined;
+    if (a.proformaInvoiceId) {
+      proformaRow = await tx.selectFrom('proforma_invoices').select(['id', 'number', 'status'])
+        .where('id', '=', a.proformaInvoiceId).where('company_id', '=', companyId).forUpdate().executeTakeFirst();
+      if (!proformaRow) throw new AppError('NOT_FOUND', 'Proforma invoice not found.', 404, 'proformaInvoiceId');
+      if (proformaRow.status === 'converted') throw new AppError('PROFORMA_ALREADY_CONVERTED', `${proformaRow.number} has already been converted to an invoice.`, 409, 'proformaInvoiceId');
+      if (proformaRow.status === 'cancelled') throw new AppError('PROFORMA_CANCELLED', `${proformaRow.number} is cancelled and can't be converted.`, 409, 'proformaInvoiceId');
+    }
+
+    // The old one goes first, so bills, stock, credit and duplicate checks all see the books without it.
+    if (a.replacesVoucherId) await this.cancelReplaced(tx, ctx, co, a);
+    const p = await this.resolveInvoice(tx, ctx, a);
+    if (p.over?.blocks) throw new AppError('CREDIT_LIMIT_EXCEEDED', p.over.words, 409, 'partyLedgerId');
+    const fy = fyOf(a.date, co.fyStartMonth).label;
+    await this.checkDuplicate(tx, ctx, a, fy);
+    const typeId = await this.typeFor(tx, ctx, a);
+    const billRef = await this.refBill(tx, ctx, a, p.payable);
+    const v = await this.posting.postDraft(tx, ctx, co, {
+      typeId, date: a.date, narration: a.narration, partyLedgerId: a.partyLedgerId, gstRegistrationId: a.gstRegistrationId,
+      placeOfSupply: p.pos, mode: 'invoice', idempotencyKey: key,
+      lines: (number) => p.entries.map((e, i) => (i === 0 && p.party.billwise
+        ? { ...e, bills: billRef ?? [{ kind: 'new_ref', billName: billName(a.supplierInvoiceNo ?? number, fy), dueDate: a.dueDate, amount: p.payable } as BillIn] } : e)),
+    });
+    const t = p.calc.totals;
+    const print = await this.buildPrintDetails(tx, ctx, a.gstRegistrationId, p.party);
+    await tx.insertInto('invoices').values({
+      print_details: JSON.stringify(print),
+      entered: JSON.stringify({ ...a, replacesVoucherId: undefined, proformaInvoiceId: undefined }), replaces_voucher_id: a.replacesVoucherId ?? null,
+      tds_section: p.tds ? a.tdsSection ?? null : null, tds_code: p.tds ? a.tdsCode ?? null : null,
+      voucher_id: v.id, org_id: ctx.orgId, company_id: companyId, kind: a.kind, gst_registration_id: a.gstRegistrationId ?? null,
+      supplier_state: p.supplierState, place_of_supply: p.pos ?? null, inter_state: p.interState, reverse_charge: a.reverseCharge, supply_type: a.supplyType,
+      party_gstin: p.party.gstin, supplier_invoice_no: a.supplierInvoiceNo ?? null, supplier_invoice_date: a.supplierInvoiceDate ?? null,
+      bill_name: billName(a.supplierInvoiceNo ?? v.number, fy),
+      against_voucher_id: a.againstVoucherId ?? null, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, cess: t.cess,
+      round_off: t.roundOff, total: t.grandTotal, tds_rate: p.tds ? a.tdsRate! : null, tds_amount: p.tds ?? '0.00',
+    }).execute();
+    await tx.insertInto('invoice_lines').values(a.lines.map((l, i) => {
+      const c = p.calc.lines[i], it = l.itemId ? p.items.get(l.itemId)! : undefined;
+      return {
+        org_id: ctx.orgId, company_id: companyId, voucher_id: v.id, line_no: i + 1, item_id: l.itemId ?? null, ledger_id: l.ledgerId,
+        description: l.description ?? it?.name ?? null, hsn: l.hsn ?? it?.hsn ?? null, qty: l.qty ?? null, unit: l.unit ?? it?.unit ?? null,
+        rate: l.rate ?? null, gross: c.gross, discount: c.discount, taxable: c.taxable, gst_rate: l.gstRate, cess_rate: l.cessRate ?? '0',
+        cgst: c.cgst, sgst: c.sgst, igst: c.igst, cess: c.cess, itc_eligible: l.itcEligible,
+      };
+    })).execute();
+    await this.moveStock(tx, ctx, a, v.id, p);
+    if (a.replacesVoucherId) await assertStock(tx, companyId);
+    if (proformaRow) {
+      await tx.updateTable('proforma_invoices')
+        .set({ status: 'converted', converted_voucher_id: v.id, converted_at: sql`now()`, version: sql`version + 1`, updated_at: sql`now()` })
+        .where('id', '=', proformaRow.id)
+        .execute();
+      await recordEdit(tx, ctx, {
+        companyId, entity: 'proforma_invoice', entityId: proformaRow.id, action: 'alter',
+        before: { id: proformaRow.id, number: proformaRow.number, status: proformaRow.status, convertedVoucherId: null },
+        after: { id: proformaRow.id, number: proformaRow.number, status: 'converted', convertedVoucherId: v.id, convertedNumber: v.number },
+      });
+    }
+    return { created: true, invoice: { ...(await this.render(tx, ctx, v.id)), warnings: p.warnings } };
   }
 
   get(ctx: RequestCtx, id: string) {
@@ -193,7 +256,8 @@ export class InvoicesService {
   }
 
   // ---------- internals ----------
-  private async resolve(tx: Tx, ctx: RequestCtx, a: Input) {
+  async resolveInvoice(tx: Tx, ctx: RequestCtx, a: Omit<InvoiceInput, 'kind'> & { kind: InvoiceKind }, opts: { includeEntries?: boolean; blockCredit?: boolean } = {}) {
+    const { includeEntries = true, blockCredit = true } = opts;
     const companyId = ctx.companyId!;
     const outward = a.kind === 'sales' || a.kind === 'credit_note';
     const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['id', 'state_code', 'lut_ref'])
@@ -254,42 +318,45 @@ export class InvoicesService {
     const payable = toMoneyString(parseMoney(t.grandTotal).minus(tds ? parseMoney(tds) : ZERO()));
 
     // ---- ledger entries: party first ----
-    const taxL = reg ? await tx.selectFrom('gst_tax_ledgers').select(['kind', 'head', 'ledger_id']).where('gst_registration_id', '=', reg.id).execute() : [];
-    const taxId = (kind: string, head: string) => taxL.find((x) => x.kind === kind && x.head === head)!.ledger_id;
-    const role = async (r: 'round_off' | 'tds_payable', name: string) => {
-      const l = await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where('role', '=', r).executeTakeFirst();
-      if (!l) throw new AppError('LEDGER_MISSING', `The ${name} ledger is missing.`, 409);
-      return l.id;
-    };
-    // Written for sales and purchase; notes are the exact mirror.
-    const sign = a.kind === 'sales' || a.kind === 'debit_note' ? 1 : -1;
-    const acc = new Map<string, Decimal>(), order: string[] = [];
-    const add = (id: string, v: Decimal) => {
-      if (!acc.has(id)) { acc.set(id, ZERO()); order.push(id); }
-      acc.set(id, acc.get(id)!.plus(v));
-    };
-    const own = (k: (typeof HEADS)[number], i: number) => parseMoney(calc.lines[i][k]);
-    if (outward) {
-      a.lines.forEach((l, i) => add(l.ledgerId, parseMoney(calc.lines[i].taxable).neg().times(sign)));
-      if (!a.reverseCharge) for (const h of HEADS) if (!parseMoney(t[h]).isZero()) add(taxId('output', h), parseMoney(t[h]).neg().times(sign));
-    } else {
-      // Dr on purchase is -sign here: purchase has sign -1 (party is credited).
-      a.lines.forEach((l, i) => {
-        const tax = HEADS.reduce((s, h) => s.plus(own(h, i)), ZERO());
-        add(l.ledgerId, parseMoney(calc.lines[i].taxable).plus(l.itcEligible ? ZERO() : tax).times(-sign));
-      });
-      for (const h of HEADS) {
-        const credit = a.lines.reduce((s, l, i) => (l.itcEligible ? s.plus(own(h, i)) : s), ZERO());
-        if (!credit.isZero()) add(taxId('input', h), credit.times(-sign));
-        if (a.reverseCharge && !parseMoney(t[h]).isZero()) add(taxId('rcm', h), parseMoney(t[h]).times(sign));
+    let entries: { ledgerId: string; signed: string }[] = [];
+    if (includeEntries) {
+      const taxL = reg ? await tx.selectFrom('gst_tax_ledgers').select(['kind', 'head', 'ledger_id']).where('gst_registration_id', '=', reg.id).execute() : [];
+      const taxId = (kind: string, head: string) => taxL.find((x) => x.kind === kind && x.head === head)!.ledger_id;
+      const role = async (r: 'round_off' | 'tds_payable', name: string) => {
+        const l = await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where('role', '=', r).executeTakeFirst();
+        if (!l) throw new AppError('LEDGER_MISSING', `The ${name} ledger is missing.`, 409);
+        return l.id;
+      };
+      // Written for sales and purchase; notes are the exact mirror.
+      const sign = a.kind === 'sales' || a.kind === 'debit_note' ? 1 : -1;
+      const acc = new Map<string, Decimal>(), order: string[] = [];
+      const add = (id: string, v: Decimal) => {
+        if (!acc.has(id)) { acc.set(id, ZERO()); order.push(id); }
+        acc.set(id, acc.get(id)!.plus(v));
+      };
+      const own = (k: (typeof HEADS)[number], i: number) => parseMoney(calc.lines[i][k]);
+      if (outward) {
+        a.lines.forEach((l, i) => add(l.ledgerId, parseMoney(calc.lines[i].taxable).neg().times(sign)));
+        if (!a.reverseCharge) for (const h of HEADS) if (!parseMoney(t[h]).isZero()) add(taxId('output', h), parseMoney(t[h]).neg().times(sign));
+      } else {
+        // Dr on purchase is -sign here: purchase has sign -1 (party is credited).
+        a.lines.forEach((l, i) => {
+          const tax = HEADS.reduce((s, h) => s.plus(own(h, i)), ZERO());
+          add(l.ledgerId, parseMoney(calc.lines[i].taxable).plus(l.itcEligible ? ZERO() : tax).times(-sign));
+        });
+        for (const h of HEADS) {
+          const credit = a.lines.reduce((s, l, i) => (l.itcEligible ? s.plus(own(h, i)) : s), ZERO());
+          if (!credit.isZero()) add(taxId('input', h), credit.times(-sign));
+          if (a.reverseCharge && !parseMoney(t[h]).isZero()) add(taxId('rcm', h), parseMoney(t[h]).times(sign));
+        }
+        if (tds && !parseMoney(tds).isZero()) add(await role('tds_payable', 'TDS Payable'), parseMoney(tds).times(sign));
       }
-      if (tds && !parseMoney(tds).isZero()) add(await role('tds_payable', 'TDS Payable'), parseMoney(tds).times(sign));
+      if (!parseMoney(t.roundOff).isZero()) add(await role('round_off', 'Round Off'), parseMoney(t.roundOff).times(-sign));
+      entries = [
+        { ledgerId: a.partyLedgerId, signed: toMoneyString(parseMoney(payable).times(sign)) },
+        ...order.map((id) => ({ ledgerId: id, signed: toMoneyString(acc.get(id)!) })),
+      ];
     }
-    if (!parseMoney(t.roundOff).isZero()) add(await role('round_off', 'Round Off'), parseMoney(t.roundOff).times(-sign));
-    const entries = [
-      { ledgerId: a.partyLedgerId, signed: toMoneyString(parseMoney(payable).times(sign)) },
-      ...order.map((id) => ({ ledgerId: id, signed: toMoneyString(acc.get(id)!) })),
-    ];
 
     const std = standardGstRates(a.date).map(Number);
     const odd = [...new Set(a.lines.map((l) => Number(l.gstRate)).filter((r) => !std.includes(r)))];
@@ -300,7 +367,7 @@ export class InvoicesService {
     if (!route.taxCharged && reg && !reg.lut_ref) warnings.push('No LUT or bond number is saved for this GSTIN. Add it under Set up so it prints on the invoice.');
     if (isExport(a.supplyType) && !party.address) warnings.push(`${party.name} has no address. An export invoice needs the buyer's address and country.`);
     const over = a.kind === 'sales' ? await this.overLimit(tx, ctx, party, payable, a.replacesVoucherId) : undefined;
-    if (over) warnings.push(over.blocks ? `${over.words} It can't be saved: this company blocks sales over the limit.` : over.words);
+    if (over) warnings.push(blockCredit && over.blocks ? `${over.words} It can't be saved: this company blocks sales over the limit.` : over.words);
     return { party, items, pos, supplierState, interState, calc, tds, payable, entries, warnings, over };
   }
 
@@ -316,18 +383,18 @@ export class InvoicesService {
     return { blocks: co.credit_limit_mode === 'block', words: `${party.name} would owe ${formatINR(owes)}, above the credit limit of ${formatINR(party.credit_limit)}.` };
   }
 
-  private async cancelReplaced(tx: Tx, ctx: RequestCtx, co: Parameters<PostingService['cancelIn']>[2], a: Input) {
+  private async cancelReplaced(tx: Tx, ctx: RequestCtx, co: Parameters<PostingService['cancelIn']>[2], a: InvoiceInput) {
     if (!(PERMISSIONS[ctx.role!] as string[]).includes('voucher.cancel')) throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
     const old = await tx.selectFrom('invoices').select('kind').where('voucher_id', '=', a.replacesVoucherId!).where('company_id', '=', ctx.companyId!).executeTakeFirst();
     if (old?.kind !== a.kind) throw bad('Choose an invoice of the same type to correct.', 'replacesVoucherId');
     await this.posting.cancelIn(tx, ctx, co, a.replacesVoucherId!, true);
   }
 
-  private async printDetails(tx: Tx, ctx: RequestCtx, a: Input, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
+  async buildPrintDetails(tx: Tx, ctx: RequestCtx, gstRegistrationId: string | undefined, party: { name: string; address: string | null; gstin: string | null; party_state_code: string | null }): Promise<PrintDetails> {
     const co = await tx.selectFrom('companies').select(['name', 'address', 'phone', 'email', 'state_code', 'bank_details', 'invoice_terms'])
       .where('id', '=', ctx.companyId!).executeTakeFirstOrThrow();
-    const reg = a.gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['gstin', 'state_code', 'address', 'lut_ref'])
-      .where('id', '=', a.gstRegistrationId).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
+    const reg = gstRegistrationId ? await tx.selectFrom('gst_registrations').select(['gstin', 'state_code', 'address', 'lut_ref'])
+      .where('id', '=', gstRegistrationId).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
     return {
       company: { name: co.name, address: reg?.address ?? co.address, gstin: reg?.gstin ?? null, stateCode: reg?.state_code ?? co.state_code, phone: co.phone, email: co.email },
       party: { name: party.name, address: party.address, gstin: party.gstin, stateCode: party.gstin?.slice(0, 2) ?? party.party_state_code },
@@ -335,7 +402,7 @@ export class InvoicesService {
     };
   }
 
-  private async entryView(tx: Tx, p: { entries: { ledgerId: string; signed: string }[] }, _a: Input) {
+  private async entryView(tx: Tx, p: { entries: { ledgerId: string; signed: string }[] }, _a: InvoiceInput) {
     const ls = await tx.selectFrom('ledgers').select(['id', 'name']).where('id', 'in', p.entries.map((e) => e.ledgerId)).execute();
     const name = new Map(ls.map((l) => [l.id, l.name]));
     return p.entries.filter((e) => !parseMoney(e.signed).isZero()).map((e) => {
@@ -344,7 +411,7 @@ export class InvoicesService {
     });
   }
 
-  private async checkDuplicate(tx: Tx, ctx: RequestCtx, a: Input, fy: string) {
+  private async checkDuplicate(tx: Tx, ctx: RequestCtx, a: InvoiceInput, fy: string) {
     if (!a.supplierInvoiceNo) return;
     const d = await tx.selectFrom('invoices as i').innerJoin('vouchers as v', 'v.id', 'i.voucher_id').select('v.number')
       .where('i.company_id', '=', ctx.companyId!).where('i.kind', '=', 'purchase').where('v.status', '=', 'active')
@@ -354,7 +421,7 @@ export class InvoicesService {
   }
 
   /** The series of this registration, or the company's own when it has none. */
-  private async typeFor(tx: Tx, ctx: RequestCtx, a: Input) {
+  private async typeFor(tx: Tx, ctx: RequestCtx, a: InvoiceInput) {
     const types = await tx.selectFrom('voucher_types').select(['id', 'gst_registration_id']).where('company_id', '=', ctx.companyId!)
       .where('base_type', '=', a.kind).where('numbering', '=', 'auto').where('source_app_id', 'is', null).orderBy('name').execute();
     const t = types.find((x) => x.gst_registration_id && x.gst_registration_id === a.gstRegistrationId) ?? types.find((x) => !x.gst_registration_id);
@@ -363,7 +430,7 @@ export class InvoicesService {
   }
 
   /** A note against an invoice settles what is still pending on it; anything beyond that stays on account. */
-  private async refBill(tx: Tx, ctx: RequestCtx, a: Input, payable: string): Promise<BillIn[] | null> {
+  private async refBill(tx: Tx, ctx: RequestCtx, a: InvoiceInput, payable: string): Promise<BillIn[] | null> {
     if (a.kind === 'sales' || a.kind === 'purchase') {
       if (a.againstVoucherId) throw bad('Only a credit or debit note is raised against an invoice.', 'againstVoucherId');
       return null;
@@ -390,7 +457,7 @@ export class InvoicesService {
   }
 
   /** Can't return more of an item than the invoice had, counting earlier notes. */
-  private async checkReturnQty(tx: Tx, ctx: RequestCtx, a: Input, originalId: string) {
+  private async checkReturnQty(tx: Tx, ctx: RequestCtx, a: InvoiceInput, originalId: string) {
     const { rows } = await sql<{ item_id: string; left: string }>`
       select l.item_id, sum(case when l.voucher_id = ${originalId} then l.qty else -l.qty end)::text as left
       from invoice_lines l join invoices i on i.voucher_id = l.voucher_id join vouchers v on v.id = l.voucher_id
@@ -405,7 +472,7 @@ export class InvoicesService {
     }
   }
 
-  private async moveStock(tx: Tx, ctx: RequestCtx, a: Input, voucherId: string, p: Awaited<ReturnType<InvoicesService['resolve']>>) {
+  private async moveStock(tx: Tx, ctx: RequestCtx, a: InvoiceInput, voucherId: string, p: Awaited<ReturnType<InvoicesService['resolveInvoice']>>) {
     const moves = a.lines.flatMap((l, i) => {
       if (!l.itemId || p.items.get(l.itemId)!.kind !== 'goods') return [];
       const c = p.calc.lines[i];
@@ -444,6 +511,7 @@ export class InvoicesService {
         'i.supplier_invoice_no as supplierInvoiceNo', 'i.bill_name as billName', 'i.against_voucher_id as againstVoucherId', 'i.taxable', 'i.cgst', 'i.sgst', 'i.igst', 'i.cess',
         'i.round_off as roundOff', 'i.total', 'i.tds_amount as tdsAmount', 'i.print_details as print', ymd('v.date').as('date'), 'i.tds_section as tdsSection', 'i.tds_code as tdsCode', 'i.entered',
         sql<{ id: string; number: string } | null>`(select json_build_object('id', r.id, 'number', r.number) from vouchers r where r.id = i.replaces_voucher_id)`.as('replaces'),
+        sql<{ id: string; number: string } | null>`(select json_build_object('id', p.id, 'number', p.number) from proforma_invoices p where p.converted_voucher_id = v.id)`.as('fromProforma'),
         sql<{ number: string; date: string } | null>`(select json_build_object('number', o.number, 'date', to_char(o.date, 'YYYY-MM-DD')) from vouchers o where o.id = i.against_voucher_id)`.as('against')])
       .where('v.id', '=', id).where('v.company_id', '=', ctx.companyId!).executeTakeFirst();
     if (!i) throw new AppError('NOT_FOUND', 'Not found.', 404);
@@ -461,6 +529,6 @@ export class InvoicesService {
   }
 }
 /** The preview's lines carry their rates in the request, the amounts in the calculation. */
-const breakupOf = (calc: InvoiceCalc, lines: Line[], interState: boolean) =>
+export const breakupOf = (calc: InvoiceCalc, lines: InvoiceLineIn[], interState: boolean) =>
   taxBreakup(calc.lines.map((l, i) => ({ ...l, gstRate: String(lines[i].gstRate || '0') })), interState);
 const parseQtySigned = (s: string): Decimal => (s.startsWith('-') ? parseQty(s.slice(1)).neg() : parseQty(s));

@@ -18,13 +18,16 @@ import { GstController } from './gst/gst.controller';
 import { HealthController } from './health.controller';
 import { InvoicesController } from './invoices/invoices.controller';
 import { InvoicesService } from './invoices/invoices.service';
+import { ProformaController } from './invoices/proforma.controller';
+import { ProformaService } from './invoices/proforma.service';
 import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, GstController, BankingController],
+  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, ProformaController, GstController, BankingController],
   providers: [
     InvoicesService,
+    ProformaService,
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_FILTER, useClass: EnvelopeFilter },
     { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor },

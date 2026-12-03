@@ -5,7 +5,7 @@ import { call, Company, Group, Item, Ledger, Me, Reg, setToken, signedIn, useGet
 import { Auth } from './screens/auth';
 import { Banking } from './screens/banking';
 import { Home } from './screens/home';
-import { Invoice, InvoiceList } from './screens/invoice';
+import { Invoice, InvoiceList, Proforma, ProformaList } from './screens/invoice';
 import { Items, Ledgers, Statement, StockJournal } from './screens/masters';
 import { Reports } from './screens/reports';
 import { NewCompany, Setup } from './screens/setup';
@@ -104,8 +104,20 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
   const [, a = '', b = '', c = ''] = hash.split('/');
   if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b + c} base="" id={b} edit={c === 'edit'} /> : <VoucherList />;
   if (a === 'sales' || a === 'purchases') {
+    if (a === 'sales' && b === 'proforma') {
+      if (c === 'new') return <Proforma key="pf-new" />;
+      if (c) {
+        const sub = hash.split('/')[4];
+        return <Proforma key={c + (sub ?? '')} id={c} edit={sub === 'edit'} />;
+      }
+      return <ProformaList />;
+    }
     const kinds = a === 'sales' ? (['sales', 'credit_note'] as const) : (['purchase', 'debit_note'] as const);
     if (b === 'correct' && c) return <Invoice key={'fix' + c} kind={kinds[0]} correct={c} />;
+    if (a === 'sales' && b === 'new' && c === 'proforma') {
+      const pfId = hash.split('/')[4];
+      return <Invoice key={'from-pf-' + pfId} kind="sales" fromProformaId={pfId} />;
+    }
     if (b === 'new') return <Invoice key={a + c} kind={c ? kinds[1] : kinds[0]} against={c && c !== 'note' ? c : undefined} />;
     return b && b !== 'notes' ? <Invoice key={b} kind={kinds[0]} id={b} /> : <InvoiceList kind={b ? kinds[1] : kinds[0]} side={a} />;
   }
@@ -124,7 +136,7 @@ function HomeOr() {
 function Find({ onClose, nav }: { onClose: () => void; nav: [string, string, string[]][] }) {
   return (
     <App.Consumer>{(x) => {
-      const opts = [...nav.map(([p, t]) => ({ id: p, label: t, note: 'Page' })), ...x.ledgers.map((l) => ({ id: '/ledgers/' + l.id, label: l.name, note: 'Ledger' })),
+      const opts = [...nav.map(([p, t]) => ({ id: p, label: t, note: 'Page' })), { id: '/sales/proforma', label: 'Proforma invoices', note: 'Page' }, ...x.ledgers.map((l) => ({ id: '/ledgers/' + l.id, label: l.name, note: 'Ledger' })),
         ...['Trial Balance:trial-balance', 'Profit and Loss:profit-loss', 'Balance Sheet:balance-sheet', 'Day Book:day-book', 'Money to collect:receivable', 'Money to pay:payable', 'GST:gst', 'Books health:health'].map((s) => ({ id: '/reports/' + s.split(':')[1], label: s.split(':')[0], note: 'Report' }))];
       return <Dialog title="Find" onClose={onClose}><Combo label="Find a page, ledger or report" value="" options={opts} onPick={(id) => { onClose(); go(id); }} autoFocus /></Dialog>;
     }}</App.Consumer>
