@@ -1,3 +1,6 @@
+import { InventoryController } from './stock/inventory.controller';
+import { TradeController } from './trade/trade.controller';
+import { TradeService } from './trade/trade.service';
 import { INestApplication, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -24,10 +27,10 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, ProformaController, GstController, BankingController],
+  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, ProformaController, GstController, BankingController],
   providers: [
     InvoicesService,
-    ProformaService,
+    TradeService, ProformaService,
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_FILTER, useClass: EnvelopeFilter },
     { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor },

@@ -1,3 +1,4 @@
+import { assertLocations } from './inventory.service';
 import { NegativeStockError, parseMoney, StockEvent, valueStock, Valuation } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { sql, Transaction } from 'kysely';
@@ -66,6 +67,7 @@ export async function assertStock(tx: Tx, companyId: string): Promise<void> {
   const { items, events, method } = await load(tx, companyId);
   try {
     valueStock(events, method);
+    await assertLocations(tx, companyId);
   } catch (e) {
     if (!(e instanceof NegativeStockError)) throw e;
     const item = items.find((i) => i.id === e.item)!;

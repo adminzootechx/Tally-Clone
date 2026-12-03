@@ -186,6 +186,8 @@ export class StockController {
       const d = await tx.selectFrom('stock_docs').select(['id', 'number', 'status', sql<string>`to_char(date, 'YYYY-MM-DD')`.as('date')])
         .where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
       if (!d) throw notFound();
+      const linked = await tx.selectFrom('trade_docs').select('id').where('company_id', '=', ctx.companyId!).where('stock_doc_id', '=', id).executeTakeFirst();
+      if (linked) throw new AppError('LINKED_DOCUMENT', 'Cancel this note from Sales or Purchases so its order links stay consistent.', 409);
       if (d.status === 'cancelled') throw new AppError('VOUCHER_CANCELLED', 'This is already cancelled.', 409);
       checkDate(d.date, co, false);
       await tx.updateTable('stock_docs').set({ status: 'cancelled' }).where('id', '=', id).execute();

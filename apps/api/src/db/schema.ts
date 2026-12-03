@@ -106,11 +106,12 @@ export interface InvoiceLinesTable {
   cgst: string; sgst: string; igst: string; cess: string; itc_eligible: Generated<boolean>;
 }
 export interface StockDocsTable {
-  id: Id; org_id: string; company_id: string; kind: 'journal' | 'landed_cost'; number: string; fy: string; date: string;
+  id: Id; org_id: string; company_id: string; kind: 'journal' | 'landed_cost' | 'delivery_note' | 'receipt_note' | 'transfer' | 'physical_stock'; number: string; fy: string; date: string;
   narration: string | null; add_cost: Generated<string>; against_voucher_id: string | null; status: Generated<'active' | 'cancelled'>;
   idempotency_key: string | null; created_by_user_id: string | null; created_at: Ts;
 }
 export interface StockMovesTable {
+  warehouse_id: Generated<string | null>; batch_id: Generated<string | null>;
   seq: Generated<string>; org_id: string; company_id: string; voucher_id: string | null; stock_doc_id: string | null; date: string;
   item_id: string; kind: 'in' | 'out' | 'return' | 'cost' | 'consume' | 'produce'; qty: string; value: string | null;
   share: string | null; of_voucher_id: string | null;
@@ -145,7 +146,39 @@ export interface ProformaInvoiceLinesTable {
   cgst: string; sgst: string; igst: string; cess: string;
 }
 
+export interface TradeDocsTable {
+ id: Id; org_id: string; company_id: string; kind: 'sales_order' | 'purchase_order' | 'delivery_note' | 'receipt_note';
+ number: string; fy: string; date: string; expected_date: string | null; status: Generated<'open' | 'closed' | 'cancelled'>;
+ party_ledger_id: string; entered: ColumnType<any, string, string>; total: string; stock_doc_id: string | null; idempotency_key: string;
+ created_by_user_id: string; created_at: Generated<Date>; version: Generated<number>;
+}
+export interface TradeLinesTable {
+ id: Id; org_id: string; company_id: string; doc_id: string; line_no: number; item_id: string; qty: string;
+ source_line_id: string | null; entered: ColumnType<any, string, string>;
+}
+export interface TradeInvoiceLinksTable {
+ org_id: string; company_id: string; voucher_id: string; line_no: number; trade_line_id: string; qty: string;
+}
+export interface InventoryMastersTable {
+ id: Id; org_id: string; company_id: string; kind: 'warehouse'|'group'|'unit'|'price_list'; name:string; active:Generated<boolean>;
+}
+export interface StockBatchesTable {
+ id:Id; org_id:string; company_id:string; item_id:string; name:string; manufactured_on:string|null; expires_on:string|null;
+}
+export interface ItemInventorySettingsTable {
+ org_id:string; company_id:string; item_id:string; group_id:string|null; unit_id:string|null; alternate_unit_id:string|null; alternate_factor:string; reorder_qty:string;
+}
+export interface ItemPricesTable {
+ id:Id; org_id:string; company_id:string; item_id:string; price_list_id:string; valid_from:string; valid_until:string|null; min_qty:string; rate:string;
+}
 export interface DB {
+ inventory_masters:InventoryMastersTable;
+ stock_batches:StockBatchesTable;
+ item_inventory_settings:ItemInventorySettingsTable;
+ item_prices:ItemPricesTable;
+ trade_docs: TradeDocsTable;
+ trade_lines: TradeLinesTable;
+ trade_invoice_links: TradeInvoiceLinksTable;
   orgs: OrgsTable;
   users: UsersTable;
   sessions: SessionsTable;

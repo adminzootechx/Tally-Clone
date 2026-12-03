@@ -25,8 +25,8 @@ export async function buildGstCo(app: INestApplication) {
     if (r.status !== 200) throw new Error(`${p}: ${r.status} ${JSON.stringify(r.body)}`);
     return r.body.data;
   };
-  const send = (p: string, b: object, key: string = randomUUID()) => http(app).post(base + p).set(auth).set('Idempotency-Key', key).send(b);
-  const ok = async (p: string, b: object) => {
+  const send = (p: string, b: object = {}, key: string = randomUUID()) => http(app).post(base + p).set(auth).set('Idempotency-Key', key).send(b);
+  const ok = async (p: string, b: object = {}) => {
     const r = await send(p, b);
     if (r.status > 201) throw new Error(`${p}: ${r.status} ${JSON.stringify(r.body)}`);
     return r.body.data;

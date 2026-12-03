@@ -6,3 +6,5 @@ export * from './states';
 export * from './bank';
 export * from './gstr';
 export * from './print';
+export * from './fulfilment';
+export * from './inventory';

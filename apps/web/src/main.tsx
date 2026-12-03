@@ -1,3 +1,5 @@
+import { Inventory } from './screens/inventory';
+import { Trade } from './screens/trade';
 import { LogOut, Menu, Plus, Search, X } from 'lucide-react';
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -104,6 +106,7 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
   const [, a = '', b = '', c = ''] = hash.split('/');
   if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b + c} base="" id={b} edit={c === 'edit'} /> : <VoucherList />;
   if (a === 'sales' || a === 'purchases') {
+    if (b === 'orders' || (a === 'sales' && b === 'deliveries') || (a === 'purchases' && b === 'receipts')) return <Trade key={hash} kind={b === 'orders' ? (a === 'sales' ? 'sales_order' : 'purchase_order') : a === 'sales' ? 'delivery_note' : 'receipt_note'} id={c || undefined} />;
     if (a === 'sales' && b === 'proforma') {
       if (c === 'new') return <Proforma key="pf-new" />;
       if (c) {
@@ -122,6 +125,7 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
     return b && b !== 'notes' ? <Invoice key={b} kind={kinds[0]} id={b} /> : <InvoiceList kind={b ? kinds[1] : kinds[0]} side={a} />;
   }
   if (a === 'ledgers') return b ? <Statement key={b} id={b} /> : <Ledgers />;
+  if (a === 'stock' && b === 'controls') return <Inventory />;
   if (a === 'stock') return b === 'journal' ? <StockJournal /> : <Items />;
   if (a === 'banking') return <Banking key={b} id={b || undefined} />;
   if (a === 'reports') return <Reports which={b || 'balance-sheet'} />;

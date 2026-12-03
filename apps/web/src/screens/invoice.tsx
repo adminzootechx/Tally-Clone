@@ -1,3 +1,4 @@
+import { baseQuantity, selectPrice } from '@bahi/shared';
 import { CalcLineIn, computeInvoice, computeTds, InvoiceCalc, isExport, MoneyError, parseMoney, standardGstRates, stateTaxName, SupplyType, supplyRoute, taxBreakup, toMoneyString } from '@bahi/shared';
 import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,6 +19,7 @@ function SalesTabs({ active }: { active: 'invoices' | 'notes' | 'proforma' }) {
     <div className="seg" style={{ justifySelf: 'start' }}>
       <a href="#/sales" aria-current={active === 'invoices' ? 'true' : undefined}>Invoices</a>
       <a href="#/sales/notes" aria-current={active === 'notes' ? 'true' : undefined}>Credit notes</a>
+      <a href="#/sales/orders">Orders</a><a href="#/sales/deliveries">Delivery notes</a>
       <a href="#/sales/proforma" aria-current={active === 'proforma' ? 'true' : undefined}>Proforma</a>
     </div>
   );
@@ -31,7 +33,7 @@ export function InvoiceList({ kind, side }: { kind: Kind; side: 'sales' | 'purch
     <Page title={side === 'sales' ? 'Sales' : 'Purchases'} actions={can('voucher.create') && <a className="btn pri" href={`#/${side}/new${note ? '/note' : ''}`}><Plus size={18} aria-hidden /> New {TITLE[kind]}</a>}>
       {side === 'sales' ? <SalesTabs active={note ? 'notes' : 'invoices'} /> : (
         <div className="seg" style={{ justifySelf: 'start' }}>
-          <a href="#/purchases" aria-current={note ? undefined : 'true'}>Bills</a><a href="#/purchases/notes" aria-current={note ? 'true' : undefined}>Debit notes</a>
+          <a href="#/purchases/orders">Orders</a><a href="#/purchases/receipts">Receipt notes</a><a href="#/purchases" aria-current={note ? undefined : 'true'}>Bills</a><a href="#/purchases/notes" aria-current={note ? 'true' : undefined}>Debit notes</a>
         </div>
       )}
       <div className="sched"><Load q={q}>{(rows) => rows.length ? (
@@ -73,7 +75,7 @@ export function ProformaList() {
   );
 }
 
-interface L { itemId: string; ledgerId: string; description: string; hsn: string; qty: string; rate: string; disc: string; discAmount: string; gst: string; cess: string; incl: boolean; itc: boolean; more: boolean }
+interface L { warehouseId: string; batchId: string; alternateQty: string; priceListId: string; itemId: string; ledgerId: string; description: string; hsn: string; qty: string; rate: string; disc: string; discAmount: string; gst: string; cess: string; incl: boolean; itc: boolean; more: boolean }
 
 export function Invoice({ kind, id, against, correct, fromProformaId }: { kind: Kind; id?: string; against?: string; correct?: string; fromProformaId?: string }) {
   const { base } = useApp();
@@ -93,8 +95,9 @@ export function Proforma({ id, edit }: { id?: string; edit?: boolean }) {
   return <Entry kind="sales" proforma />;
 }
 
-function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind: Kind; from?: any; fix?: any; proforma?: boolean; editProforma?: any; fromProforma?: any }) {
+export function Entry({ kind, from, fix, proforma, editProforma, fromProforma, order }: { kind: Kind; from?: any; fix?: any; proforma?: boolean; editProforma?: any; fromProforma?: any; order?: boolean }) {
   const { base, regs, items, ledgers, groupOf, go, can, reloadMasters } = useApp();
+  const inventory = useGet<any>(`${base}/inventory/setup`);
   const outward = kind === 'sales' || kind === 'credit_note', side = outward ? 'sales' : 'purchases';
   const partyFilter = useCallback((_l: any, g: any) => ['sundry_debtor', 'sundry_creditor', 'cash', 'bank'].includes(g?.behavesAs), []);
   const lineFilter = useCallback((_l: any, g: any) => (outward ? g?.nature === 'income' : ['expense', 'asset'].includes(g?.nature) && !g?.behavesAs), [outward]);
@@ -102,7 +105,7 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
   const itemOpts = useMemo(() => items.filter((i) => i.active).map((i) => ({ id: i.id, label: i.name, note: `${qty(i.gstRate)}%` })), [items]);
   const first = (name: string) => ledgers.find((l) => l.active && groupOf(l)?.name === name)?.id ?? '';
   const defLedger = first(outward ? 'Sales Accounts' : 'Purchase Accounts') || lineLedgers[0]?.id || '';
-  const blank = (): L => ({ itemId: '', ledgerId: defLedger, description: '', hsn: '', qty: '', rate: '', disc: '', discAmount: '', gst: '18', cess: '', incl: false, itc: true, more: false });
+  const blank = (): L => ({ warehouseId: '', batchId: '', alternateQty: '', priceListId: '', itemId: '', ledgerId: defLedger, description: '', hsn: '', qty: '', rate: '', disc: '', discAmount: '', gst: '18', cess: '', incl: false, itc: true, more: false });
   const was = fix?.entered ?? editProforma?.entered ?? fromProforma?.entered;
   const [f, setF] = useState(() => (was ? {
     date: (fromProforma ? today() : was.date) as string, validUntil: (editProforma?.validUntil ?? was.validUntil ?? '') as string,
@@ -114,9 +117,9 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
     round: kind === 'sales', no: '', supDate: '', due: '', tds: '', section: '', code: '', narration: '', supply: (from?.supplyType ?? 'regular') as SupplyType,
   }));
   const [lines, setLines] = useState<L[]>(() => (was ? was.lines.map((l: any): L => ({
-    ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: l.qty ?? '', rate: (l.qty ? l.rate : l.amount) ?? '',
+    ...blank(), warehouseId: l.warehouseId ?? '', batchId: l.batchId ?? '', itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: l.qty ?? '', rate: (l.qty ? l.rate : l.amount) ?? '',
     disc: l.discountPct ?? '', discAmount: l.discountAmount ?? '', gst: l.gstRate, cess: l.cessRate ?? '', incl: !!l.taxInclusive, itc: l.itcEligible !== false,
-  })) : from ? from.lines.map((l: any): L => ({ ...blank(), itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: qty(l.qty), rate: l.qty ? qty(l.rate) : l.taxable, gst: qty(l.gstRate), cess: Number(l.cessRate) ? qty(l.cessRate) : '', itc: l.itcEligible })) : [blank()]));
+  })) : from ? from.lines.map((l: any): L => ({ ...blank(), warehouseId: l.warehouseId ?? '', batchId: l.batchId ?? '', itemId: l.itemId ?? '', ledgerId: l.ledgerId, description: l.description ?? '', hsn: l.hsn ?? '', qty: qty(l.qty), rate: l.qty ? qty(l.rate) : l.taxable, gst: qty(l.gstRate), cess: Number(l.cessRate) ? qty(l.cessRate) : '', itc: l.itcEligible })) : [blank()]));
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const [make, setMake] = useState<{ what: 'party' | 'item'; i: number; name: string } | null>(null);
   const key = useRef(crypto.randomUUID());
@@ -151,12 +154,12 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
     date: f.date, validUntil: f.validUntil || undefined, partyLedgerId: f.party, gstRegistrationId: f.reg || undefined,
     placeOfSupply: isExport(supply) ? undefined : f.pos || undefined, supplyType: supply, reverseCharge: supply === 'regular' && f.rc,
     roundToRupee: f.round, narration: f.narration || undefined, dueDate: f.due || undefined,
-    lines: used.map((l) => ({ itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l) })),
+    lines: used.map((l) => ({ warehouseId: l.warehouseId || undefined, batchId: l.batchId || undefined, itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l) })),
   } : {
     type: kind, date: f.date, partyLedgerId: f.party, gstRegistrationId: f.reg || undefined, placeOfSupply: isExport(supply) ? undefined : f.pos || undefined, supplyType: supply, reverseCharge: supply === 'regular' && f.rc, roundToRupee: f.round,
     narration: f.narration || undefined, dueDate: f.due || undefined, againstVoucherId: from?.id ?? was?.againstVoucherId, replacesVoucherId: fix?.id, proformaInvoiceId: fromProforma?.id,
     ...(kind === 'purchase' ? { supplierInvoiceNo: f.no || undefined, supplierInvoiceDate: f.supDate || undefined, tdsRate: f.tds || undefined, tdsSection: f.tds ? f.section || undefined : undefined, tdsCode: f.tds ? f.code || undefined : undefined } : {}),
-    lines: used.map((l) => ({ itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l), itcEligible: l.itc })),
+    lines: used.map((l) => ({ warehouseId: l.warehouseId || undefined, batchId: l.batchId || undefined, itemId: l.itemId || undefined, ledgerId: l.ledgerId, description: l.description || undefined, hsn: l.hsn || undefined, ...toCalc(l), itcEligible: l.itc })),
   };
   const ready = !!calc && !!f.party && used.every((l) => l.ledgerId);
   const slow = useDebounced(ready ? body : null, 350);
@@ -170,14 +173,17 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
   }, [slow, base, proforma]);
   const pickItem = (i: number, itemId: string) => {
     const it = items.find((x) => x.id === itemId)!;
-    set(i, { itemId, hsn: it.hsn ?? '', gst: qty(it.gstRate) || '0', cess: Number(it.cessRate) ? qty(it.cessRate) : '', description: '' });
+    set(i, { itemId, batchId: '', hsn: it.hsn ?? '', gst: qty(it.gstRate) || '0', cess: Number(it.cessRate) ? qty(it.cessRate) : '', description: '' });
     if (i === lines.length - 1 && !from) setLines((ls) => [...ls, blank()]);
   };
   const save = async () => {
     if (!ready || busy) return;
     setBusy(true); setErr(null);
     try {
-      if (proforma) {
+      if (order) {
+        const v = await post(`${base}/trade-docs`, { ...body, kind: outward ? 'sales_order' : 'purchase_order', expectedDate: f.due || undefined }, key.current);
+        go(`/${side}/orders/${v.id}`);
+      } else if (proforma) {
         const v = editProforma
           ? await call('PUT', `${base}/proforma-invoices/${editProforma.id}`, body, { 'If-Match': String(editProforma.version) })
           : await post(`${base}/proforma-invoices`, body, key.current);
@@ -206,8 +212,8 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
   const rates = standardGstRates(f.date);
   const rateOpts = [...new Set([...rates, ...lines.map((l) => l.gst).filter(Boolean)])].sort((a, b) => Number(a) - Number(b));
   let n = -1;
-  const pageTitle = proforma ? (editProforma ? `Edit ${editProforma.number}` : 'New proforma invoice') : fix ? `Correct ${fix.number}` : `New ${TITLE[kind]}`;
-  const leadText = proforma
+  const pageTitle = order ? `New ${outward ? 'sales' : 'purchase'} order` : proforma ? (editProforma ? `Edit ${editProforma.number}` : 'New proforma invoice') : fix ? `Correct ${fix.number}` : `New ${TITLE[kind]}`;
+  const leadText = order ? 'Orders track commitments. Stock and accounts change only when goods are delivered, received or invoiced.' : proforma
     ? 'A proforma invoice is a quote or payment request. It does not post to the ledger, deduct stock, or enter GST returns until converted to a sales invoice.'
     : fromProforma
       ? `From proforma ${fromProforma.number} of ${nice(fromProforma.date)}. Saving posts the sales invoice and marks ${fromProforma.number} as converted.`
@@ -224,7 +230,7 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
           <Text label="Date" type="date" value={f.date} set={(date) => up({ date })} error={fe('date')} />
           {proforma && <Text label="Valid until" type="date" value={f.validUntil} set={(validUntil) => up({ validUntil })} error={fe('validUntil')} hint="Optional expiry date" />}
           {kind === 'purchase' && <><Text label="Supplier's bill number" value={f.no} set={(no) => up({ no })} error={fe('supplierInvoiceNo')} maxLength={50} /><Text label="Supplier's bill date" type="date" value={f.supDate} set={(supDate) => up({ supDate })} /></>}
-          {(kind === 'sales' || kind === 'purchase') && party?.billwise && <Text label="Due date" type="date" value={f.due} set={(due) => up({ due })} hint={party.defaultCreditDays != null ? `Otherwise ${party.defaultCreditDays} days` : undefined} />}
+          {(kind === 'sales' || kind === 'purchase') && (order || party?.billwise) && <Text label={order ? 'Expected delivery date' : 'Due date'} type="date" value={f.due} set={(due) => up({ due })} hint={party?.defaultCreditDays != null ? `Otherwise ${party.defaultCreditDays} days` : undefined} />}
           {regs.length > 0 && <Select label="Your GSTIN" value={f.reg} set={(reg) => up({ reg })} options={[...regs.map((r): [string, string] => [r.id, `${r.label ?? r.stateName} · ${r.gstin}`]), ['', 'No GST']]} />}
           {outward && !!f.reg && (from ? <div className="field"><span className="lbl">Type of supply</span><span>{SUPPLY_NAMES[supply]}, as on {from.number}</span></div>
             : <Select label="Type of supply" value={f.supply} set={(v) => up({ supply: v as SupplyType, ...(v === 'regular' ? {} : { rc: false }) })} options={Object.entries(SUPPLY_NAMES)} />)}
@@ -254,6 +260,13 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
                   <button type="button" className="btn plain icon" disabled={lines.length === 1} aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}><Trash2 size={17} /></button></div></td>
               </tr>,
               l.more && <tr key={i + 'm'}><td className="wide" colSpan={9}><div className="grid" style={{ paddingBottom: 8 }}>
+                {l.itemId && <>
+                  <Select label="Godown" value={l.warehouseId} set={warehouseId => set(i, {warehouseId})} options={ [['', 'Unallocated'], ...(inventory.data?.masters ?? []).filter((m:any)=>m.kind==='warehouse').map((m:any)=>[m.id,m.name] as [string,string])] } />
+                  <Select label="Batch" value={l.batchId} set={batchId => set(i, {batchId})} options={ [['', 'No batch'], ...(inventory.data?.batches ?? []).filter((b:any)=>b.item_id===l.itemId).map((b:any)=>[b.id,`${b.name}${b.expires_on?' · '+b.expires_on:''}`] as [string,string])] } />
+                  <Select label="Price list" value={l.priceListId} set={priceListId=>set(i,{priceListId})} options={ [['','Choose'],...(inventory.data?.masters??[]).filter((m:any)=>m.kind==='price_list').map((m:any)=>[m.id,m.name] as [string,string])] } />
+                  <button type="button" className="btn" onClick={()=>{try{const price=selectPrice(inventory.data?.prices??[],l.priceListId,l.itemId,f.date,l.qty||'0');if(price!==undefined)set(i,{rate:price});else setErr(new ApiError('BAD_REQUEST','No price matches this item, date and quantity.',400));}catch{setErr(new ApiError('BAD_REQUEST','Enter a valid quantity first.',400));}}}>Apply list price</button>
+                  {(inventory.data?.settings??[]).find((x:any)=>x.item_id===l.itemId&&x.alternate_unit_id)&&<><Text label="Alternate quantity" value={l.alternateQty} set={alternateQty=>set(i,{alternateQty})} inputMode="decimal"/><button type="button" className="btn" onClick={()=>{try{const setting=inventory.data.settings.find((x:any)=>x.item_id===l.itemId);set(i,{qty:baseQuantity(l.alternateQty,setting.alternate_factor)});}catch{setErr(new ApiError('BAD_REQUEST','Enter a valid alternate quantity.',400));}}}>Convert to {it?.unit}</button></>}
+                </>}
                 <Text label="HSN or SAC" value={l.hsn} set={(hsn) => set(i, { hsn })} maxLength={8} inputMode="numeric" /><Text label="Cess %" inputMode="decimal" value={l.cess} set={(cess) => set(i, { cess })} />
                 <label className="check"><input type="checkbox" checked={l.incl} onChange={(e) => set(i, { incl: e.target.checked })} /> Rate includes GST</label>
                 {!outward && <label className="check"><input type="checkbox" checked={l.itc} onChange={(e) => set(i, { itc: e.target.checked })} /> Input credit allowed</label>}</div></td></tr>,
@@ -278,7 +291,7 @@ function Entry({ kind, from, fix, proforma, editProforma, fromProforma }: { kind
           rows={calc ? taxBreakup(calc.lines.map((c, i) => ({ ...c, gstRate: used[i]?.gst || '0' })), interState) : []} /></div>}
         <div className="bar" style={{ justifyContent: shown || readyHint ? 'space-between' : 'flex-end' }}>
           {shown ? <Msg kind="bad">{shown.message}</Msg> : readyHint ? <span className="hint">{readyHint}</span> : null}
-          <button className="btn pri" data-next disabled={!ready || busy}>{busy ? 'Saving…' : proforma ? (editProforma ? 'Save changes' : 'Save proforma invoice') : fix ? `Cancel ${fix.number} and save` : `Save ${TITLE[kind]}`} <span className="kbd desk">Ctrl S</span></button>
+          <button className="btn pri" data-next disabled={!ready || busy}>{busy ? 'Saving…' : order ? 'Save order' : proforma ? (editProforma ? 'Save changes' : 'Save proforma invoice') : fix ? `Cancel ${fix.number} and save` : `Save ${TITLE[kind]}`} <span className="kbd desk">Ctrl S</span></button>
         </div>
       </form>
       {make?.what === 'party' && <NewLedger name={make.name} group={outward ? 'Sundry Debtors' : 'Sundry Creditors'} onClose={() => setMake(null)} onDone={(l) => { reloadMasters(); up({ party: l.id }); setMake(null); }} />}
@@ -311,7 +324,7 @@ function Show({ v, reload }: { v: any; reload: () => void }) {
     <Page title={`${name} ${v.number}`} lead={<>{nice(v.date)}{v.supplierInvoiceNo ? ` · supplier's bill ${v.supplierInvoiceNo}` : ''}{v.supplyType !== 'regular' && ` · ${SUPPLY_NAMES[v.supplyType as SupplyType]}`}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
       actions={<><button className="btn" onClick={() => print()}>Print</button>
         {v.status === 'active' && can('voucher.create') && (v.type === 'sales' || v.type === 'purchase') && <a className="btn" href={`#/${side}/new/${v.id}`}>{out ? 'Credit note' : 'Debit note'}</a>}
-        {v.status === 'active' && v.entered && can('voucher.create') && can('voucher.cancel') && <a className="btn" href={`#/${side}/correct/${v.id}`}>Correct</a>}
+        {v.status === 'active' && !v.tradeLinked && v.entered && can('voucher.create') && can('voucher.cancel') && <a className="btn" href={`#/${side}/correct/${v.id}`}>Correct</a>}
         {v.status === 'active' && can('voucher.cancel') && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={() => { reloadMasters(); reload(); }} />}</>}>
       <div className="halves">
         <div className="panel" style={{ gap: 4 }}><h2>{v.print?.company.name ?? company.name}</h2><span>{reg ? `GSTIN ${reg.gstin}` : 'No GSTIN'}</span><span className="muted">{reg?.stateName}</span></div>
@@ -419,7 +432,7 @@ function ConvertDialog({ proforma, party, onClose, onDone }: { proforma: any; pa
         {err && !err.field && <Msg kind="bad">{err.message}</Msg>}
         <div className="grid">
           <Text label="Invoice date" type="date" value={date} set={setDate} error={err?.field === 'date' ? err.message : undefined} autoFocus />
-          {party?.billwise && <Text label="Due date" type="date" value={dueDate} set={setDueDate} error={err?.field === 'dueDate' ? err.message : undefined} hint={party.defaultCreditDays != null ? `Otherwise ${party.defaultCreditDays} days` : undefined} />}
+          {party?.billwise && <Text label="Due date" type="date" value={dueDate} set={setDueDate} error={err?.field === 'dueDate' ? err.message : undefined} hint={party?.defaultCreditDays != null ? `Otherwise ${party.defaultCreditDays} days` : undefined} />}
         </div>
         <Text label="Narration" value={narration} set={setNarration} maxLength={1000} error={err?.field === 'narration' ? err.message : undefined} />
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>

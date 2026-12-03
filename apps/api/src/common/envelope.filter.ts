@@ -1,3 +1,4 @@
+import { MoneyError } from '@bahi/shared';
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
 import { AppError } from './app-error';
 
@@ -20,7 +21,9 @@ export class EnvelopeFilter implements ExceptionFilter {
     };
     // body-parser errors are plain http-errors carrying a 4xx `status`, not HttpException.
     const s = err instanceof HttpException ? err.getStatus() : (err as { status?: number })?.status;
-    if (err instanceof AppError) {
+    if (err instanceof MoneyError) {
+      status = 400; error = { code: err.code, message: err.message, field: err.field };
+    } else if (err instanceof AppError) {
       status = err.status;
       error = { code: err.code, message: err.message, field: err.field };
     } else if (typeof s === 'number' && s >= 400 && s < 500) {

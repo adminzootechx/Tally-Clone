@@ -272,3 +272,7 @@ dialog::backdrop { background: rgba(28, 39, 51, 0.4); }
   main:has(.paper) > :not(.paper) { display: none !important; }
   main > .paper { display: grid; gap: 14px; font-size: 13px; color: #000; }
 }
+
+.trade-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.trade-actions .btn, .trade-actions .in { min-height: 44px; }
+@media print { .trade-actions, .seg { display: none !important; } }

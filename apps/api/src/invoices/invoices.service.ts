@@ -1,6 +1,7 @@
+import { checkLocation } from '../stock/inventory.service';
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  CalcLineIn, computeInvoice, computeTds, formatINR, fyOf, InvoiceCalc, isExport, isSez, MoneyError, parseMoney, parseQty, standardGstRates, STATES, SUPPLY_TYPES, SupplyType, supplyRoute, taxBreakup, toMoneyString,
+  locationKey, pendingQuantity, CalcLineIn, computeInvoice, computeTds, formatINR, fyOf, InvoiceCalc, isExport, isSez, MoneyError, parseMoney, parseQty, standardGstRates, STATES, SUPPLY_TYPES, SupplyType, supplyRoute, taxBreakup, toMoneyString,
 } from '@bahi/shared';
 import type Decimal from 'decimal.js';
 import { Kysely, sql, Transaction } from 'kysely';
@@ -13,6 +14,7 @@ import { DB } from '../db/database';
 import { ledgerBalance } from '../masters/ledgers.service';
 import type { InvoiceKind, PrintDetails } from '../db/schema';
 import { withOrgTx } from '../db/tx';
+import { validateTradeInvoice } from '../trade/trade-links';
 import { assertStock } from '../stock/stock.service';
 import type { BillIn } from '../vouchers/dto';
 import { Company as PostingCompany, PostingService } from '../vouchers/posting.service';
@@ -27,7 +29,7 @@ const billName = (no: string, fy: string) => `${no} (${fy})`;
 const bad = (m: string, f?: string) => new AppError('BAD_REQUEST', m, 400, f);
 const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
 
-export type InvoiceLineIn = CalcLineIn & { itemId?: string; ledgerId: string; description?: string; hsn?: string; unit?: string; itcEligible: boolean };
+export type InvoiceLineIn = CalcLineIn & { warehouseId?: string; batchId?: string; tradeLineId?: string; itemId?: string; ledgerId: string; description?: string; hsn?: string; unit?: string; itcEligible: boolean };
 export interface InvoiceInput {
   kind: InvoiceKind; date: string; partyLedgerId: string; gstRegistrationId?: string; placeOfSupply?: string; reverseCharge: boolean;
   roundToRupee: boolean; narration?: string; supplierInvoiceNo?: string; supplierInvoiceDate?: string; againstVoucherId?: string;
@@ -77,7 +79,7 @@ function parseCommon(b: any, kind: InvoiceKind, outwardOnly: boolean) {
       if (!l || typeof l !== 'object') throw bad('Each line must be an object.', f);
       const s = (k: string) => (l[k] === undefined || l[k] === null || l[k] === '' ? undefined : l[k]);
       return {
-        itemId: idOpt(l.itemId, `${f}.itemId`), ledgerId: idOpt(l.ledgerId, `${f}.ledgerId`, true)!,
+        warehouseId: idOpt(l.warehouseId, `${f}.warehouseId`), batchId: idOpt(l.batchId, `${f}.batchId`), tradeLineId: idOpt(l.tradeLineId, `${f}.tradeLineId`), itemId: idOpt(l.itemId, `${f}.itemId`), ledgerId: idOpt(l.ledgerId, `${f}.ledgerId`, true)!,
         description: textOpt(l.description, `${f}.description`, 500), hsn: textOpt(l.hsn, `${f}.hsn`, 8), unit: textOpt(l.unit, `${f}.unit`, 12),
         qty: s('qty'), rate: s('rate'), amount: s('amount'), discountPct: s('discountPct'), discountAmount: s('discountAmount'),
         gstRate: l.gstRate ?? '0', cessRate: s('cessRate'), taxInclusive: flagOpt(l.taxInclusive, `${f}.taxInclusive`, false),
@@ -87,7 +89,7 @@ function parseCommon(b: any, kind: InvoiceKind, outwardOnly: boolean) {
   };
 }
 
-function parse(b: any): InvoiceInput {
+export function parseInvoiceInput(b: any): InvoiceInput {
   if (!b || typeof b !== 'object') throw bad('Send an invoice.');
   if (!KINDS.includes(b.type)) throw bad('type must be sales, purchase, credit_note or debit_note.', 'type');
   const common = parseCommon(b, b.type, false);
@@ -122,7 +124,7 @@ export function parseProformaInput(b: any): ProformaInput {
   if (validUntil && validUntil < common.date) {
     throw bad("Valid until can't be earlier than the proforma invoice date.", 'validUntil');
   }
-  return { ...common, validUntil };
+  return { ...common, kind: 'sales', validUntil };
 }
 const money = <T>(fn: () => T): T => {
   try { return fn(); } catch (e) {
@@ -139,7 +141,7 @@ export class InvoicesService {
 
   /** The same checks and arithmetic as saving, without writing anything. */
   preview(ctx: RequestCtx, body: unknown) {
-    const a = parse(body);
+    const a = parseInvoiceInput(body);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
       const p = await this.resolveInvoice(tx, ctx, a);
       return { interState: p.interState, placeOfSupply: p.pos ?? null, taxBreakup: breakupOf(p.calc, a.lines, p.interState), ...p.calc, tds: p.tds, payable: p.payable, warnings: p.warnings, entries: await this.entryView(tx, p, a) };
@@ -148,7 +150,7 @@ export class InvoicesService {
 
   async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
     if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
-    const a = parse(body);
+    const a = parseInvoiceInput(body);
     try {
       return await withOrgTx(this.db, ctx.orgId, async (tx) => {
         const co = await this.posting.lockCompany(tx, ctx);
@@ -176,6 +178,7 @@ export class InvoicesService {
 
     // The old one goes first, so bills, stock, credit and duplicate checks all see the books without it.
     if (a.replacesVoucherId) await this.cancelReplaced(tx, ctx, co, a);
+    const skipStock = await validateTradeInvoice(tx, ctx, a);
     const p = await this.resolveInvoice(tx, ctx, a);
     if (p.over?.blocks) throw new AppError('CREDIT_LIMIT_EXCEEDED', p.over.words, 409, 'partyLedgerId');
     const fy = fyOf(a.date, co.fyStartMonth).label;
@@ -210,7 +213,9 @@ export class InvoicesService {
         cgst: c.cgst, sgst: c.sgst, igst: c.igst, cess: c.cess, itc_eligible: l.itcEligible,
       };
     })).execute();
-    await this.moveStock(tx, ctx, a, v.id, p);
+    const links = a.lines.flatMap((l, i) => l.tradeLineId ? [{ org_id: ctx.orgId, company_id: companyId, voucher_id: v.id, line_no: i + 1, trade_line_id: l.tradeLineId, qty: l.qty! }] : []);
+    if (links.length) await tx.insertInto('trade_invoice_links').values(links).execute();
+    await this.moveStock(tx, ctx, a, v.id, p, skipStock);
     if (a.replacesVoucherId) await assertStock(tx, companyId);
     if (proformaRow) {
       await tx.updateTable('proforma_invoices')
@@ -385,6 +390,8 @@ export class InvoicesService {
 
   private async cancelReplaced(tx: Tx, ctx: RequestCtx, co: Parameters<PostingService['cancelIn']>[2], a: InvoiceInput) {
     if (!(PERMISSIONS[ctx.role!] as string[]).includes('voucher.cancel')) throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
+    const linked = await tx.selectFrom('trade_invoice_links').select('voucher_id').where('company_id', '=', ctx.companyId!).where('voucher_id', '=', a.replacesVoucherId!).executeTakeFirst();
+    if (linked) throw new AppError('LINKED_DOCUMENT', 'Cancel this invoice and invoice the source order or note again to correct it.', 409);
     const old = await tx.selectFrom('invoices').select('kind').where('voucher_id', '=', a.replacesVoucherId!).where('company_id', '=', ctx.companyId!).executeTakeFirst();
     if (old?.kind !== a.kind) throw bad('Choose an invoice of the same type to correct.', 'replacesVoucherId');
     await this.posting.cancelIn(tx, ctx, co, a.replacesVoucherId!, true);
@@ -458,6 +465,20 @@ export class InvoicesService {
 
   /** Can't return more of an item than the invoice had, counting earlier notes. */
   private async checkReturnQty(tx: Tx, ctx: RequestCtx, a: InvoiceInput, originalId: string) {
+    const originals = await tx.selectFrom('invoices').select('entered').where('company_id', '=', ctx.companyId!).where('voucher_id', '=', originalId).executeTakeFirstOrThrow();
+    const previous = await tx.selectFrom('invoices as i').innerJoin('vouchers as v','v.id','i.voucher_id').select('i.entered')
+      .where('i.company_id','=',ctx.companyId!).where('i.against_voucher_id','=',originalId).where('v.status','=','active').execute();
+    const originalLines = (originals.entered as InvoiceInput | null)?.lines ?? [];
+    if (originalLines.length) {
+      const requested = [...previous.flatMap(n=>(n.entered as InvoiceInput | null)?.lines ?? []), ...a.lines];
+      const keys = new Set(a.lines.filter(l=>l.itemId).map(l=>locationKey(l.itemId!, l.warehouseId??null, l.batchId??null)));
+      for(const key of keys) {
+        const same=(l:InvoiceLineIn)=>l.itemId && locationKey(l.itemId,l.warehouseId??null,l.batchId??null)===key;
+        const total = originalLines.filter(same).reduce((n,l)=>n.plus(parseQty(l.qty!)),ZERO()).toString();
+        try { pendingQuantity(total,requested.filter(same).map(l=>l.qty!)); }
+        catch { throw new AppError('RETURN_TOO_MUCH','Return only the remaining quantity from the original godown and batch.',400,'lines'); }
+      }
+    }
     const { rows } = await sql<{ item_id: string; left: string }>`
       select l.item_id, sum(case when l.voucher_id = ${originalId} then l.qty else -l.qty end)::text as left
       from invoice_lines l join invoices i on i.voucher_id = l.voucher_id join vouchers v on v.id = l.voucher_id
@@ -472,16 +493,23 @@ export class InvoicesService {
     }
   }
 
-  private async moveStock(tx: Tx, ctx: RequestCtx, a: InvoiceInput, voucherId: string, p: Awaited<ReturnType<InvoicesService['resolveInvoice']>>) {
+  private async moveStock(tx: Tx, ctx: RequestCtx, a: InvoiceInput, voucherId: string, p: Awaited<ReturnType<InvoicesService['resolveInvoice']>>, skip = new Set<number>()) {
+    for (const [i, l] of a.lines.entries()) if (!skip.has(i) && l.itemId) await checkLocation(tx, ctx.companyId!, l.itemId, l.warehouseId, l.batchId, a.date, a.kind === 'sales' || a.kind === 'debit_note');
+    const returnSources = new Map<string,string>();
+    if (a.kind === 'credit_note' && a.againstVoucherId) {
+      const sources = await tx.selectFrom('trade_invoice_links as x').innerJoin('trade_lines as l','l.id','x.trade_line_id').innerJoin('trade_docs as d','d.id','l.doc_id')
+        .select(['l.item_id','l.entered','d.stock_doc_id']).where('x.company_id','=',ctx.companyId!).where('x.voucher_id','=',a.againstVoucherId).execute();
+      for (const s of sources) if(s.stock_doc_id) { const l=s.entered as InvoiceLineIn; returnSources.set(locationKey(s.item_id,l.warehouseId??null,l.batchId??null),s.stock_doc_id); }
+    }
     const moves = a.lines.flatMap((l, i) => {
-      if (!l.itemId || p.items.get(l.itemId)!.kind !== 'goods') return [];
+      if (skip.has(i) || !l.itemId || p.items.get(l.itemId)!.kind !== 'goods') return [];
       const c = p.calc.lines[i];
       const tax = HEADS.reduce((s, h) => s.plus(parseMoney(c[h])), ZERO());
       const kind = a.kind === 'purchase' ? 'in' as const : a.kind === 'credit_note' ? 'return' as const : 'out' as const;
       return [{
         org_id: ctx.orgId, company_id: ctx.companyId!, voucher_id: voucherId, stock_doc_id: null, date: a.date, item_id: l.itemId, kind,
-        qty: l.qty!, value: kind === 'in' ? toMoneyString(parseMoney(c.taxable).plus(l.itcEligible ? ZERO() : tax)) : null,
-        share: null, of_voucher_id: kind === 'return' ? a.againstVoucherId ?? null : null,
+        warehouse_id: l.warehouseId ?? null, batch_id: l.batchId ?? null, qty: l.qty!, value: kind === 'in' ? toMoneyString(parseMoney(c.taxable).plus(l.itcEligible ? ZERO() : tax)) : null,
+        share: null, of_voucher_id: kind === 'return' ? returnSources.get(locationKey(l.itemId,l.warehouseId??null,l.batchId??null)) ?? a.againstVoucherId ?? null : null,
       }];
     });
     if (!moves.length) return;
@@ -523,7 +551,7 @@ export class InvoicesService {
       .where('e.voucher_id', '=', id).orderBy('e.line_no').execute();
     return {
       // An invoice keeps the name it was made with, even after the ledger is renamed.
-      ...i, party: i.print?.party.name ?? i.party, taxBreakup: taxBreakup(lines, i.interState), payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines,
+      ...i, tradeLinked: !!(await tx.selectFrom('trade_invoice_links').select('voucher_id').where('voucher_id', '=', id).executeTakeFirst()), party: i.print?.party.name ?? i.party, taxBreakup: taxBreakup(lines, i.interState), payable: toMoneyString(parseMoney(i.total).minus(parseMoney(i.tdsAmount))), lines: lines.map((l,n)=>({...l,warehouseId:(i.entered as InvoiceInput | null)?.lines[n]?.warehouseId,batchId:(i.entered as InvoiceInput | null)?.lines[n]?.batchId})),
       entries: await this.entryView(tx, { entries: es.map((e) => ({ ledgerId: e.ledger_id, signed: e.amount })) }, undefined as never),
     };
   }

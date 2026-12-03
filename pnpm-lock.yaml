@@ -25,6 +25,9 @@ importers:
       argon2:
         specifier: ^0.45.2
         version: 0.45.2
+      decimal.js:
+        specifier: 10.6.0
+        version: 10.6.0
       kysely:
         specifier: 0.28.19
         version: 0.28.19
