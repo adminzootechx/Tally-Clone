@@ -27,7 +27,7 @@ const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
 const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
-  'bank_account_no_last4 as bankAccountNoLast4', 'address', 'credit_limit as creditLimit', 'active', 'is_system as isSystem', 'role',
+  'bank_account_no_last4 as bankAccountNoLast4', 'address', 'credit_limit as creditLimit', 'active', 'is_system as isSystem', 'role', 'party_id as partyId',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -115,6 +115,36 @@ export class MastersController {
     });
   }
 
+  private async partyOf(tx: Transaction<DB>, ctx: RequestCtx, partyId: string) {
+    const p = await tx.selectFrom('parties').select('id').where('id', '=', partyId).where('company_id', '=', ctx.companyId!).executeTakeFirst();
+    if (!p) throw new AppError('BAD_REQUEST', 'Choose a party.', 400, 'partyId');
+    return p.id;
+  }
+
+  /** A debtor or creditor ledger made without a party joins the party of the same name, or makes one. */
+  private async partyForLedger(tx: Transaction<DB>, ctx: RequestCtx, ledgerId: string, name: string,
+    behaves: 'sundry_debtor' | 'sundry_creditor', f: ReturnType<typeof fields>) {
+    const kind = behaves === 'sundry_debtor' ? 'customer' : 'supplier';
+    let party = await tx.selectFrom('parties').select(['id', 'kinds']).where('company_id', '=', ctx.companyId!)
+      .where(sql<boolean>`lower(name) = lower(${name})`).executeTakeFirst();
+    if (party) {
+      if (!party.kinds.includes(kind)) await tx.updateTable('parties').set({ kinds: [...party.kinds, kind] }).where('id', '=', party.id).execute();
+    } else {
+      const pan = f.gstin && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(f.gstin.slice(2, 12)) ? f.gstin.slice(2, 12) : null;
+      party = await tx.insertInto('parties').values({
+        org_id: ctx.orgId, company_id: ctx.companyId!, name, kinds: [kind], pan,
+        credit_days: f.defaultCreditDays ?? null, credit_limit: f.creditLimit ?? null,
+      }).returning(['id', 'kinds']).executeTakeFirstOrThrow();
+      if (f.gstin) {
+        const taken = await tx.selectFrom('party_registrations').select('id').where('company_id', '=', ctx.companyId!).where('gstin', '=', f.gstin).executeTakeFirst();
+        if (!taken) await tx.insertInto('party_registrations').values({ org_id: ctx.orgId, company_id: ctx.companyId!, party_id: party.id, gstin: f.gstin, state_code: f.gstin.slice(0, 2) }).execute();
+      }
+      if (f.address) await tx.insertInto('party_addresses').values({ org_id: ctx.orgId, company_id: ctx.companyId!, party_id: party.id, address: f.address, state_code: f.partyStateCode ?? null, is_default: true }).execute();
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'party', entityId: party.id, action: 'create', after: { id: party.id, name, kinds: [kind], fromLedger: ledgerId } });
+    }
+    await tx.updateTable('ledgers').set({ party_id: party.id }).where('id', '=', ledgerId).execute();
+  }
+
   private async parentOf(tx: Transaction<DB>, ctx: RequestCtx, parentId: unknown) {
     const bad = () => new AppError('BAD_REQUEST', 'Choose a parent group.', 400, 'parentId');
     if (typeof parentId !== 'string' || !UUID.test(parentId)) throw bad();
@@ -187,7 +217,11 @@ export class MastersController {
         org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
         opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null,
         gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null, credit_limit: f.creditLimit ?? null,
+        party_id: f.partyId ? await this.partyOf(tx, ctx, f.partyId) : null,
       }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
+      if (!f.partyId && (group.behaves_as === 'sundry_debtor' || group.behaves_as === 'sundry_creditor')) {
+        await this.partyForLedger(tx, ctx, id, name, group.behaves_as, f);
+      }
       const after = await LCOLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'ledger', entityId: id, action: 'create', after });
       return after;
@@ -232,6 +266,7 @@ export class MastersController {
       if (f.partyStateCode !== undefined) set.party_state_code = f.partyStateCode;
       if (f.bankAccountNoLast4 !== undefined) set.bank_account_no_last4 = f.bankAccountNoLast4;
       if (f.address !== undefined) set.address = f.address;
+      if (f.partyId !== undefined) set.party_id = f.partyId === null ? null : await this.partyOf(tx, ctx, f.partyId);
       if (f.creditLimit !== undefined) set.credit_limit = f.creditLimit;
       else if (leaving) set.credit_limit = null;
       await guard(tx.updateTable('ledgers').set(set).where('id', '=', id).execute(), dupLedger(name ?? before.name, f.code));
@@ -332,8 +367,10 @@ function fields(b: any) {
     else if (typeof b.creditLimit === 'string' && /^\d{1,16}(\.\d{1,2})?$/.test(b.creditLimit)) creditLimit = toMoneyString(parseMoney(b.creditLimit));
     else throw bad('INVALID_AMOUNT', 'Enter a credit limit like 50000.00.', 'creditLimit');
   }
+  const partyId = b?.partyId;
+  if (partyId !== undefined && partyId !== null && (typeof partyId !== 'string' || !UUID.test(partyId))) throw bad('BAD_REQUEST', 'Choose a party.', 'partyId');
   return {
-    creditLimit, opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
+    partyId: partyId as string | null | undefined, creditLimit, opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
     address: opt(b, 'address', 500), alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
   };
 }

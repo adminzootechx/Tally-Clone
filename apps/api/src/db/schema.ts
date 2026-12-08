@@ -26,6 +26,36 @@ export interface GstRegistrationsTable {
   state_name: string; reg_type: string; label: string | null; active: Generated<boolean>; address: string | null; lut_ref: string | null;
 }
 
+export interface PackGstRatesTable {
+  code: string; rate: string; cess_rate: string; valid_from: string; valid_to: string | null; source: string; reviewed_by: string | null;
+}
+export type Treatment = 'taxable' | 'exempt' | 'nil_rated' | 'non_gst';
+export interface TaxClassesTable {
+  id: Id; org_id: string; company_id: string; name: string; kind: Generated<'goods' | 'service'>; hsn_sac: string | null;
+  default_treatment: Generated<Treatment>; pack_code: string | null; override_rate: string | null;
+  active: Generated<boolean>; version: Generated<number>;
+}
+export interface BranchesTable {
+  id: Id; org_id: string; company_id: string; gst_registration_id: string | null; name: string; address: string | null;
+  state_code: string; is_default: Generated<boolean>; active: Generated<boolean>; version: Generated<number>;
+}
+export type PartyKind = 'customer' | 'supplier' | 'job_worker' | 'transporter' | 'agent' | 'lender' | 'employee';
+export interface PartiesTable {
+  id: Id; org_id: string; company_id: string; name: string; kinds: Generated<PartyKind[]>; pan: string | null;
+  phone: string | null; email: string | null; msme_status: 'micro' | 'small' | 'medium' | null; msme_no: string | null;
+  msme_registered_on: string | null; credit_days: number | null; credit_limit: string | null;
+  blocked: Generated<boolean>; active: Generated<boolean>; version: Generated<number>;
+}
+export type RegType = 'regular' | 'composition' | 'sez' | 'uin' | 'non_resident' | 'tds' | 'tcs';
+export interface PartyRegistrationsTable {
+  id: Id; org_id: string; company_id: string; party_id: string; gstin: string; state_code: string;
+  reg_type: Generated<RegType>; valid_from: string | null; valid_to: string | null;
+}
+export interface PartyAddressesTable {
+  id: Id; org_id: string; company_id: string; party_id: string; kind: Generated<'billing' | 'shipping'>; label: string | null;
+  address: string; state_code: string | null; pincode: string | null; is_default: Generated<boolean>;
+}
+
 type Nature = 'asset' | 'liability' | 'income' | 'expense';
 export interface GroupsTable {
   id: Id; org_id: string; company_id: string; name: string; parent_id: string | null; nature: Nature;
@@ -38,7 +68,7 @@ export interface LedgersTable {
   credit_limit: string | null; cost_centre_applicable: Generated<boolean>; gstin: string | null;
   party_state_code: string | null; bank_account_no_last4: string | null; reconciled_upto: string | null;
   active: Generated<boolean>; is_system: Generated<boolean>; role: 'round_off' | 'tds_payable' | null;
-  address: string | null;
+  address: string | null; party_id: string | null;
 }
 export interface VoucherTypesTable {
   id: Id; org_id: string; company_id: string;
@@ -79,7 +109,7 @@ export interface GstTaxLedgersTable {
 export interface ItemsTable {
   id: Id; org_id: string; company_id: string; code: string | null; name: string; kind: Generated<'goods' | 'service'>; unit: string;
   hsn: string | null; gst_rate: Generated<string>; cess_rate: Generated<string>; valuation: Generated<'average' | 'fifo'>;
-  opening_qty: Generated<string>; opening_value: Generated<string>; active: Generated<boolean>;
+  opening_qty: Generated<string>; opening_value: Generated<string>; active: Generated<boolean>; tax_class_id: string | null;
 }
 export type InvoiceKind = 'sales' | 'purchase' | 'credit_note' | 'debit_note';
 export interface InvoicesTable {
@@ -185,6 +215,12 @@ export interface DB {
   companies: CompaniesTable;
   memberships: MembershipsTable;
   gst_registrations: GstRegistrationsTable;
+  pack_gst_rates: PackGstRatesTable;
+  tax_classes: TaxClassesTable;
+  branches: BranchesTable;
+  parties: PartiesTable;
+  party_registrations: PartyRegistrationsTable;
+  party_addresses: PartyAddressesTable;
   groups: GroupsTable;
   ledgers: LedgersTable;
   voucher_types: VoucherTypesTable;

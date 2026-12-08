@@ -86,6 +86,19 @@ export class GstController {
       const row = await tx.insertInto('gst_registrations').values({
         org_id: ctx.orgId, company_id: companyId, gstin, state_code: state, state_name: name, reg_type: 'regular', label,
       }).returning(['id', 'gstin', 'state_code as stateCode', 'state_name as stateName', 'label']).executeTakeFirstOrThrow();
+      // The first GSTIN takes over the unregistered default branch; each later one gets a branch of its own.
+      const open = await tx.selectFrom('branches').select('id').where('company_id', '=', companyId)
+        .where('is_default', '=', true).where('gst_registration_id', 'is', null).executeTakeFirst();
+      if (open) {
+        await tx.updateTable('branches').set({ gst_registration_id: row.id, state_code: state }).where('id', '=', open.id).execute();
+      } else {
+        const taken = await tx.selectFrom('branches').select('id').where('company_id', '=', companyId)
+          .where(sql<boolean>`lower(name) = lower(${label ?? name})`).executeTakeFirst();
+        await tx.insertInto('branches').values({
+          org_id: ctx.orgId, company_id: companyId, gst_registration_id: row.id, state_code: state,
+          name: taken ? `${label ?? name} ${gstin}` : label ?? name,
+        }).execute();
+      }
       const sys = (b: 'duties_taxes' | 'stock', nature: 'asset' | 'liability') => tx.selectFrom('groups').select(['id', 'parent_id'])
         .where('company_id', '=', companyId).where('behaves_as', '=', b).where('nature', '=', nature).where('is_system', '=', true).executeTakeFirst();
       const owed = (await sys('duties_taxes', 'liability'))!;

@@ -13,6 +13,8 @@ import { EnvelopeInterceptor } from './common/envelope.interceptor';
 import { DatabaseModule } from './db/database';
 import { MastersController } from './masters/masters.controller';
 import { OpeningBillsController } from './masters/opening-bills.controller';
+import { PartiesController } from './masters/parties.controller';
+import { BranchesTaxController } from './masters/branches-tax.controller';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
@@ -27,7 +29,7 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, StockController, InvoicesController, ProformaController, GstController, BankingController],
+  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, PartiesController, BranchesTaxController, StockController, InvoicesController, ProformaController, GstController, BankingController],
   providers: [
     InvoicesService,
     TradeService, ProformaService,

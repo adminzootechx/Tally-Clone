@@ -7,6 +7,7 @@ import { emailOf, isoDate, optStr, str, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { seedChart } from './seed-chart';
+import { seedMasters } from './seed-masters';
 
 const fmt = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
 const COLS = (tx: Transaction<DB>) =>
@@ -42,6 +43,7 @@ export class CompaniesController {
       }).returning('id').executeTakeFirstOrThrow();
       await tx.insertInto('memberships').values({ org_id: ctx.orgId, user_id: ctx.userId, company_id: id, role: 'owner' }).execute();
       await seedChart(tx, ctx.orgId, id);
+      await seedMasters(tx, ctx.orgId, id, stateCode);
       const row = await COLS(tx).where('id', '=', id).executeTakeFirstOrThrow();
       await recordEdit(tx, ctx, { companyId: id, entity: 'company', entityId: id, action: 'create', after: row });
       return row;
