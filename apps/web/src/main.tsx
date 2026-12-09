@@ -11,7 +11,7 @@ import { Invoice, InvoiceList, Proforma, ProformaList } from './screens/invoice'
 import { Items, Ledgers, Statement, StockJournal } from './screens/masters';
 import { Reports } from './screens/reports';
 import { NewCompany, Setup } from './screens/setup';
-import { VoucherEntry, VoucherList } from './screens/vouchers';
+import { VoucherDrafts, VoucherEntry, VoucherList } from './screens/vouchers';
 import { App, AppCtx, Combo, Dialog, Msg, Skeleton } from './ui';
 import './styles.css';
 
@@ -104,7 +104,7 @@ function Workspace({ me, co, pick, reloadMe }: { me: Me; co: Company; pick: (id:
 
 function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => void }) {
   const [, a = '', b = '', c = ''] = hash.split('/');
-  if (a === 'vouchers') return b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b + c} base="" id={b} edit={c === 'edit'} /> : <VoucherList />;
+  if (a === 'vouchers') return b === 'drafts' ? <VoucherDrafts key={c + hash.split('/')[4]} id={c || undefined} edit={hash.split('/')[4] === 'edit'} /> : b === 'new' ? <VoucherEntry key={c} base={c || 'payment'} /> : b ? <VoucherEntry key={b + c} base="" id={b} edit={c === 'edit'} /> : <VoucherList />;
   if (a === 'sales' || a === 'purchases') {
     if (b === 'orders' || (a === 'sales' && b === 'deliveries') || (a === 'purchases' && b === 'receipts')) return <Trade key={hash} kind={b === 'orders' ? (a === 'sales' ? 'sales_order' : 'purchase_order') : a === 'sales' ? 'delivery_note' : 'receipt_note'} id={c || undefined} />;
     if (a === 'sales' && b === 'proforma') {

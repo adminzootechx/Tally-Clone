@@ -13,13 +13,51 @@ export function VoucherList() {
   const [type, setType] = useState('');
   const q = usePages(`${base}/vouchers?limit=100&sort=-date${type ? '&typeId=' + type : ''}`);
   return (
-    <Page title="Vouchers" actions={can('voucher.create') && <a className="btn pri desk" href="#/vouchers/new/payment"><Plus size={18} aria-hidden /> New voucher</a>}>
+    <Page title="Vouchers" actions={<>{(can('voucher.create') || can('voucher.approve')) && <a className="btn" href="#/vouchers/drafts">Drafts and approvals</a>}{can('voucher.create') && <a className="btn pri desk" href="#/vouchers/new/payment"><Plus size={18} aria-hidden /> New voucher</a>}</>}>
       <div className="seg" role="group" aria-label="Voucher type" style={{ justifySelf: 'start' }}>
         <button aria-pressed={!type} onClick={() => setType('')}>All</button>{types.map((t) => <button key={t.id} aria-pressed={type === t.id} onClick={() => setType(t.id)}>{t.name}</button>)}
       </div>
       <div className="sched"><Load q={q}>{(v) => (v.length ? <><VoucherTable rows={v} /><More q={q} /></> : <Empty text="No vouchers here yet." />)}</Load></div>
     </Page>
   );
+}
+
+export function VoucherDrafts({ id, edit }: { id?: string; edit?: boolean }) {
+  const { base, can, me, types, ledgers, go } = useApp();
+  const q = useGet<any>(id ? `${base}/voucher-drafts/${id}` : `${base}/voucher-drafts`);
+  const [reason, setReason] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const act = async (action: 'submit' | 'approve' | 'return' | 'discard', d: any) => {
+    setBusy(true); setError('');
+    try {
+      const r = await call('POST', `${base}/voucher-drafts/${d.id}/${action}`, action === 'return' ? { reason } : {}, { 'If-Match': String(d.version) });
+      if (action === 'approve') go('/vouchers/' + r.voucher.id);
+      else q.reload();
+    } catch (e) { setError((e as Error).message); }
+    setBusy(false);
+  };
+  if (!id) return <Page title="Drafts and approvals" actions={<a className="btn" href="#/vouchers">Vouchers</a>}>
+    <Load q={q}>{(rows: any[]) => rows.length ? <div className="tw"><table><thead><tr><th>Date</th><th>Type</th><th>Status</th><th>Maker</th><th>Open</th></tr></thead><tbody>
+      {rows.map((d) => <tr key={d.id}><td>{nice(d.body.date)}</td><td>{types.find((t) => t.id === d.body.voucherTypeId)?.name ?? 'Voucher'}</td><td>{d.status === 'pending' ? 'Waiting for approval' : d.status}</td><td>{d.created_by_user_id === me.id ? 'You' : 'Another user'}</td><td><a href={'#/vouchers/drafts/' + d.id}>View draft</a></td></tr>)}
+    </tbody></table></div> : <div className="sched"><Empty text="No drafts yet." /></div>}</Load>
+  </Page>;
+  return <Load q={q}>{(d: any) => {
+    const t = types.find((x) => x.id === d.body.voucherTypeId);
+    const mine = d.created_by_user_id === me.id;
+    if (edit && mine && d.status === 'draft' && t && NAMES[t.baseType]) return <Entry kind={t.baseType} typeId={t.id} draft={d} onSaved={() => undefined} />;
+    return <Page title={`${t?.name ?? 'Voucher'} draft`} lead={`${nice(d.body.date)} · ${d.status === 'pending' ? 'Waiting for approval' : d.status}`}
+      actions={<a className="btn" href="#/vouchers/drafts">All drafts</a>}>
+      {d.return_reason && <Msg kind="warn">Sent back: {d.return_reason}</Msg>}{error && <Msg kind="bad">{error}</Msg>}
+      <div className="sched"><div className="tw"><table><thead><tr><th>Ledger</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead><tbody>
+        {d.body.lines.map((l: any, i: number) => <tr key={i}><td>{ledgers.find((x) => x.id === l.ledgerId)?.name ?? 'Ledger not found'}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}
+      </tbody></table></div></div>
+      {d.body.narration && <p>{d.body.narration}</p>}
+      <div className="row">
+        {mine && d.status === 'draft' && <><a className="btn" href={'#/vouchers/drafts/' + d.id + '/edit'}>Edit draft</a><button className="btn" disabled={busy} onClick={() => act('submit', d)}>Send for approval</button><button className="btn warn" disabled={busy} onClick={() => act('discard', d)}>Discard</button></>}
+        {can('voucher.approve') && !mine && d.status === 'pending' && <><button className="btn pri" disabled={busy} onClick={() => act('approve', d)}>Approve and post</button><Text label="Reason to send back" value={reason} set={setReason} maxLength={500} /><button className="btn" disabled={busy || !reason.trim()} onClick={() => act('return', d)}>Send back</button></>}
+        {d.voucher_id && <a className="btn" href={'#/vouchers/' + d.voucher_id}>Open posted voucher</a>}
+      </div>
+    </Page>;
+  }}</Load>;
 }
 
 /** One bill reference of a line. A blank amount takes whatever the line has left. */
@@ -59,13 +97,14 @@ export function VoucherEntry({ base: kind, id, edit }: { base: string; id?: stri
   return <Entry key={kind} kind={kind} typeId={type.id} onSaved={(v) => { reloadMasters(); go('/vouchers/' + v.id); }} />;
 }
 
-function Entry({ kind, typeId, was, onSaved }: { kind: string; typeId: string; was?: any; onSaved: (v: any) => void }) {
-  const { base, ledgers, groupOf, can, reloadMasters } = useApp();
-  const [date, setDate] = useState<string>(was?.date ?? today()), [narration, setNarr] = useState<string>(was?.narration ?? '');
-  const [lines, setLines] = useState<Line[]>(() => (was ? was.lines.map((l: any): Line => ({
+function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: string; was?: any; draft?: any; onSaved: (v: any) => void }) {
+  const { base, ledgers, groupOf, can, reloadMasters, go } = useApp();
+  const initial = draft?.body ?? was;
+  const [date, setDate] = useState<string>(initial?.date ?? today()), [narration, setNarr] = useState<string>(initial?.narration ?? '');
+  const [lines, setLines] = useState<Line[]>(() => (initial ? initial.lines.map((l: any): Line => ({
     ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
     // The unnamed remainder on account is worked out again from the line.
-    bills: l.bills.filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName, amount: b.amount, dueDate: b.dueDate })),
+    bills: (l.bills ?? []).filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName ?? '', amount: b.amount, dueDate: b.dueDate })),
   })) : [blank(), blank()]));
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false), [done, setDone] = useState('');
   const [bills, setBills] = useState<Record<string, any[]>>({}), [create, setCreate] = useState<{ i: number; name: string } | null>(null);
@@ -111,7 +150,7 @@ function Entry({ kind, typeId, was, onSaved }: { kind: string; typeId: string; w
   };
 
   const body = () => ({
-    voucherTypeId: typeId, date, narration: narration || undefined, ...(was?.partyLedgerId ? { partyLedgerId: was.partyLedgerId } : {}),
+    voucherTypeId: typeId, date, narration: narration || undefined, ...(initial?.partyLedgerId ? { partyLedgerId: initial.partyLedgerId } : {}),
     lines: used.map((l) => {
       const a = l.bills.length ? allocate(l)! : null;
       const refs = a ? [
@@ -134,12 +173,23 @@ function Entry({ kind, typeId, was, onSaved }: { kind: string; typeId: string; w
     } catch (e) { setErr(e as ApiError); }
     setBusy(false);
   };
+  const saveDraft = async () => {
+    if (!ok || busy) return;
+    setBusy(true); setErr(null);
+    try {
+      const d = draft ? await call('PUT', `${base}/voucher-drafts/${draft.id}`, body(), { 'If-Match': String(draft.version) })
+        : await post(`${base}/voucher-drafts`, body(), key.current);
+      key.current = crypto.randomUUID();
+      go('/vouchers/drafts/' + d.id);
+    } catch (e) { setErr(e as ApiError); }
+    setBusy(false);
+  };
   useEffect(() => { document.querySelector<HTMLElement>('form input[type=date]')?.focus(); }, []);
   const m = /^lines\[(\d+)\]/.exec(err?.field ?? '');
   return (
-    <Page title={was ? `Edit ${was.number}` : `New ${NAMES[kind][0].toLowerCase()}`}
-      actions={was ? <a className="btn" href={'#/vouchers/' + was.id}>Discard changes</a> : <div className="seg" role="group" aria-label="Voucher type">{Object.entries(NAMES).map(([k, [t, f]]) => <a key={k} href={'#/vouchers/new/' + k} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{f}</span></a>)}</div>}>
-      <form className="sched" onKeyDown={entryKeys(() => save(false))} onSubmit={(e) => { e.preventDefault(); save(false); }}>
+    <Page title={was ? `Edit ${was.number}` : draft ? `Edit ${NAMES[kind][0].toLowerCase()} draft` : `New ${NAMES[kind][0].toLowerCase()}`}
+      actions={was ? <a className="btn" href={'#/vouchers/' + was.id}>Discard changes</a> : draft ? <a className="btn" href={'#/vouchers/drafts/' + draft.id}>Discard changes</a> : <div className="seg" role="group" aria-label="Voucher type">{Object.entries(NAMES).map(([k, [t, f]]) => <a key={k} href={'#/vouchers/new/' + k} aria-current={k === kind ? 'true' : undefined}>{t} <span className="kbd desk" style={{ marginLeft: 8 }}>{f}</span></a>)}</div>}>
+      <form className="sched" onKeyDown={entryKeys(() => draft ? saveDraft() : save(false))} onSubmit={(e) => { e.preventDefault(); draft ? saveDraft() : save(false); }}>
         <div className="grid" style={{ padding: 18 }}>
           <Text label="Date" type="date" value={date} set={setDate} error={err?.field === 'date' ? err.message : undefined} />
           <Text label="Narration" value={narration} set={setNarr} maxLength={1000} placeholder="What is this for? (optional)" />
@@ -184,7 +234,7 @@ function Entry({ kind, typeId, was, onSaved }: { kind: string; typeId: string; w
         <div className="bar">
           <div className="row"><button type="button" className="btn" onClick={() => setLines((ls) => [...ls, blank()])}><Plus size={17} aria-hidden /> Add line</button>
             <span className={`bal ${diff?.isZero() && dr?.gt(0) ? 'y' : 'n'}`} role="status">{diff === null ? 'Check the amounts' : diff.isZero() ? (dr!.gt(0) ? <><Check size={17} aria-hidden /> Balanced at {inr(toMoneyString(dr!))}</> : 'Enter amounts') : `${diff.gt(0) ? 'Credit' : 'Debit'} ${formatINR(diff.abs())} more to balance`}</span></div>
-          <div className="row">{!was && <button type="button" className="btn" disabled={!ok || busy} onClick={() => save(true)}>Save and new</button>}<button className="btn pri" data-next disabled={!ok || busy}>{was ? 'Save changes' : 'Save voucher'} <span className="kbd desk">Ctrl S</span></button></div>
+          <div className="row">{!was && !draft && <button type="button" className="btn" disabled={!ok || busy} onClick={() => save(true)}>Save and new</button>}{!was && <button type="button" className="btn" disabled={!ok || busy} onClick={saveDraft}>{draft ? 'Save draft changes' : 'Save for approval'}</button>}{!draft && <button className="btn pri" data-next disabled={!ok || busy}>{was ? 'Save changes' : 'Save voucher'} <span className="kbd desk">Ctrl S</span></button>}</div>
         </div>
       </form>
       {create && <NewLedger name={create.name} onClose={() => setCreate(null)} onDone={(l) => { reloadMasters(); set(create.i, { ledgerId: l.id }); setCreate(null); }} />}
