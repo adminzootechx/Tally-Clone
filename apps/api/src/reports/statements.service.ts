@@ -201,7 +201,12 @@ export async function cashBankBook(tx: Tx, companyId: string, from: string, to: 
     ledger_id: string; voucher_id: string; date: string; number: string; type_name: string;
     particulars: string; amount: string;
   }>`select e.ledger_id, v.id as voucher_id, to_char(v.date, 'YYYY-MM-DD') as date,
-      v.number, vt.name as type_name, coalesce(v.narration, '') as particulars, e.amount::text as amount
+      v.number, vt.name as type_name,
+      coalesce(nullif(e.line_narration, ''), nullif(v.narration, ''),
+        (select string_agg(distinct other.name, ', ' order by other.name)
+         from voucher_entries oe join ledgers other on other.id = oe.ledger_id
+         where oe.voucher_id = v.id and oe.ledger_id <> e.ledger_id), '') as particulars,
+      e.amount::text as amount
     from voucher_entries e join vouchers v on v.id = e.voucher_id join voucher_types vt on vt.id = v.voucher_type_id
     where v.company_id = ${companyId} and v.status = 'active' and v.date between ${from}::date and ${to}::date
       and e.ledger_id = any(${accounts.map((a) => a.id)}::uuid[])

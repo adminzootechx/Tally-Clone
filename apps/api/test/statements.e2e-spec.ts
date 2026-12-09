@@ -126,7 +126,8 @@ describe('financial statements', () => {
     expect(d.totals).toEqual({ opening: '300000.00', movement: '122000.00', closing: '422000.00' });
     const hdfc = d.accounts.find((a: any) => a.ledgerId === t.ledgers.hdfc);
     expect(hdfc).toMatchObject({ kind: 'bank', opening: '300000.00', movement: '121000.00', closing: '421000.00' });
-    expect(hdfc.rows.at(-1)).toMatchObject({ cr: '1000.00', running: '421000.00' });
+    expect(hdfc.rows[0]).toMatchObject({ particulars: 'Freight Inward' });
+    expect(hdfc.rows.at(-1)).toMatchObject({ particulars: 'Cash', cr: '1000.00', running: '421000.00' });
     const cashBook = d.accounts.find((a: any) => a.ledgerId === cash);
     expect(cashBook).toMatchObject({ kind: 'cash', opening: '0.00', movement: '1000.00', closing: '1000.00' });
     expect(cashBook.rows).toHaveLength(1);
