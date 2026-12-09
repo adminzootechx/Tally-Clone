@@ -5,12 +5,12 @@ import { Empty, fig, figOr0, inr, Load, Msg, Page, qty, Select, Text, Tick, useA
 import { useFyStart } from './masters';
 
 const LIST: [string, string][] = [
-  ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit and Loss'], ['trial-balance', 'Trial Balance'], ['day-book', 'Day Book'],
+  ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit and Loss'], ['trial-balance', 'Trial Balance'], ['day-book', 'Day Book'], ['cash-bank-book', 'Cash and Bank Book'],
   ['receivable', 'Money to collect'], ['payable', 'Money to pay'], ['gst', 'GST'], ['health', 'Books health'],
 ];
 
 export function Reports({ which }: { which: string }) {
-  const R = { 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, gst: Gst, health: Health }[which];
+  const R = { 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, 'cash-bank-book': CashBankBook, gst: Gst, health: Health }[which];
   return (
     <>
       <nav className="seg" aria-label="Reports" style={{ justifySelf: 'start' }}>{LIST.map(([k, t]) => <a key={k} href={'#/reports/' + k} aria-current={k === which ? 'page' : undefined}>{t}</a>)}</nav>
@@ -60,7 +60,7 @@ function ProfitLoss() {
   const { base } = useApp();
   const [, , pick, range] = useRange();
   const q = useGet<any>(range ? `${base}/reports/profit-loss?${range}` : null);
-  const block = (gs: any[]) => gs.map((g) => [<tr key={g.groupId} className="sub"><td style={{ paddingLeft: 18 }}>{g.name}</td><td className="num">{figOr0(g.amount)}</td></tr>, ...g.ledgers.map((l: any) => <tr key={l.ledgerId}><td style={{ paddingLeft: 34 }}><a href={'#/ledgers/' + l.ledgerId}>{l.name}</a></td><td className="num" style={{ color: 'var(--ink-2)' }}>{figOr0(l.amount)}</td></tr>)]);
+  const block = (gs: any[]) => gs.map((g) => [<tr key={g.groupId} className="sub"><td style={{ paddingLeft: 18 + g.depth * 16 }}>{g.name}</td><td className="num">{figOr0(g.amount)}</td></tr>, ...g.ledgers.map((l: any) => <tr key={l.ledgerId}><td style={{ paddingLeft: 34 + g.depth * 16 }}><a href={'#/ledgers/' + l.ledgerId}>{l.name}</a></td><td className="num" style={{ color: 'var(--ink-2)' }}>{figOr0(l.amount)}</td></tr>)]);
   const one = (k: string, v: string) => !!Number(v) && <tr className="sub"><td style={{ paddingLeft: 18 }}><a href="#/stock">{k}</a></td><td className="num">{figOr0(v)}</td></tr>;
   return (
     <Page title="Profit and Loss" actions={<PrintBtn />}>{pick}
@@ -97,6 +97,22 @@ function DayBook() {
     <Page title="Day Book" actions={<PrintBtn />}>{pick}
       <Load q={q}>{(vs) => vs.length ? <div className="tw"><table><thead><tr><th>Date</th><th>Voucher</th><th>Ledger</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
         <tbody>{vs.map((v) => v.entries.map((e: any, i: number) => <tr key={v.id + i} className={v.status === 'cancelled' ? 'void' : ''}><td style={{ whiteSpace: 'nowrap' }}>{i ? '' : nice(v.date)}</td><td style={{ whiteSpace: 'nowrap' }}>{i ? '' : <><a href={'#/vouchers/' + v.id}>{v.typeName} {v.number}</a>{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}</td><td className="strike">{e.ledgerName}</td><td className="num strike">{fig(e.dr)}</td><td className="num strike">{fig(e.cr)}</td></tr>))}</tbody></table></div> : <div className="sched"><Empty text="Nothing was entered in these dates." /></div>}</Load>
+    </Page>
+  );
+}
+function CashBankBook() {
+  const { base } = useApp();
+  const [, , pick, range] = useRange();
+  const q = useGet<any>(range ? `${base}/reports/cash-bank-book?${range}` : null);
+  return (
+    <Page title="Cash and Bank Book" lead="Money moving through cash and bank accounts. Transfers between them appear in both accounts." actions={<PrintBtn />}>{pick}
+      <Load q={q}>{(x) => <>
+        <div className="sched"><div className="tw"><table><thead><tr><th>Account</th><th className="num">Opening</th><th className="num">Movement</th><th className="num">Closing</th></tr></thead>
+          <tbody>{x.accounts.map((a: any) => <tr key={a.ledgerId}><td><a href={'#/ledgers/' + a.ledgerId}>{a.name}</a> <span className="muted">({a.kind})</span></td><td className="num">{figOr0(a.opening)}</td><td className="num">{figOr0(a.movement)}</td><td className="num">{figOr0(a.closing)}</td></tr>)}</tbody>
+          <tfoot><tr><td>Total</td><td className="num"><span>{figOr0(x.totals.opening)}</span></td><td className="num"><span>{figOr0(x.totals.movement)}</span></td><td className="num"><span>{figOr0(x.totals.closing)}</span></td></tr></tfoot></table></div></div>
+        {x.accounts.filter((a: any) => a.rows.length).map((a: any) => <div className="sched" key={a.ledgerId}><div className="sched-h"><h2>{a.name}</h2></div><div className="tw"><table><thead><tr><th>Date</th><th>Voucher</th><th>Details</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
+          <tbody>{a.rows.map((r: any, i: number) => <tr key={`${r.voucherId}-${i}`}><td>{nice(r.date)}</td><td><a href={'#/vouchers/' + r.voucherId}>{r.typeName} {r.number}</a></td><td>{r.particulars}</td><td className="num">{fig(r.dr)}</td><td className="num">{fig(r.cr)}</td><td className="num">{figOr0(r.running)}</td></tr>)}</tbody></table></div></div>)}
+      </>}</Load>
     </Page>
   );
 }

@@ -23,6 +23,24 @@ describe('financial statements', () => {
     expect(r.body.data.pl.expense[0].amount).toBe('25000.00');
   });
 
+  it('P&L rolls nested groups into their parents without counting them twice', async () => {
+    const t = await setup();
+    const auth = { Authorization: `Bearer ${t.token}` };
+    const groups = (await t.get('/groups')).body.data as any[];
+    const parentId = groups.find((g) => g.name === 'Indirect Expenses').id;
+    const created = await http(app).post(`${t.base}/groups`).set(auth).send({ name: 'Office Costs', parentId });
+    expect(created.status).toBe(201);
+    const moved = await http(app).patch(`${t.base}/ledgers/${t.ledgers.rent}`).set(auth).send({ groupId: created.body.data.id });
+    expect(moved.status).toBe(200);
+    const r = await t.get(`/reports/profit-loss?${Q}`);
+    expect(r.status).toBe(200);
+    expect(r.body.data.pl.expense).toMatchObject([
+      { name: 'Indirect Expenses', depth: 0, amount: '25000.00', ledgers: [] },
+      { name: 'Office Costs', depth: 1, amount: '25000.00', ledgers: [{ name: 'Rent', amount: '25000.00' }] },
+    ]);
+    expect(r.body.data.netProfit).toBe('52000.00');
+  });
+
   it('balance sheet balances; opening difference on assets; P&L total', async () => {
     const t = await setup();
     const r = await t.get('/reports/balance-sheet?asOf=2026-11-20');
@@ -96,6 +114,22 @@ describe('financial statements', () => {
     expect(d.rows[0]).toMatchObject({ date: '2026-06-10', particulars: 'Freight Inward', cr: '5000.00', running: { dr: '295000.00', cr: '' } });
     const m = (await t.get(`/ledgers/${t.ledgers.mehta}/statement?from=2026-09-01&to=2026-11-20`)).body.data;
     expect(m.opening).toEqual({ dr: '200000.00', cr: '' });
+  });
+
+  it('cash and bank book includes openings, running balances and contra transfers', async () => {
+    const t = await setup();
+    const cash = ((await t.get('/ledgers/search?q=Cash')).body.data as any[]).find((l) => l.name === 'Cash').id;
+    await t.post('contra', '2026-10-01', [{ ledgerId: cash, dr: '1000.00' }, { ledgerId: t.ledgers.hdfc, cr: '1000.00' }]);
+    const r = await t.get(`/reports/cash-bank-book?${Q}`);
+    expect(r.status).toBe(200);
+    const d = r.body.data;
+    expect(d.totals).toEqual({ opening: '300000.00', movement: '122000.00', closing: '422000.00' });
+    const hdfc = d.accounts.find((a: any) => a.ledgerId === t.ledgers.hdfc);
+    expect(hdfc).toMatchObject({ kind: 'bank', opening: '300000.00', movement: '121000.00', closing: '421000.00' });
+    expect(hdfc.rows.at(-1)).toMatchObject({ cr: '1000.00', running: '421000.00' });
+    const cashBook = d.accounts.find((a: any) => a.ledgerId === cash);
+    expect(cashBook).toMatchObject({ kind: 'cash', opening: '0.00', movement: '1000.00', closing: '1000.00' });
+    expect(cashBook.rows).toHaveLength(1);
   });
 
   it('cancelled voucher drops out of profit but stays in the day book', async () => {

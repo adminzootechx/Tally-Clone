@@ -114,24 +114,27 @@ export async function profitLoss(tx: Tx, companyId: string, from: string, to: st
   const mov = await ledgerBalances(tx, companyId, { from, to });
   const side = (nature: 'income' | 'expense', trading: boolean) => {
     const sign = nature === 'income' ? -1 : 1;
-    return c.groups.filter((g) => g.nature === nature && g.affects_gross_profit === trading).flatMap((g) => {
-      const ls = (c.own.get(g.id) ?? []).filter((l) => !(mov.get(l.id) ?? ZERO()).isZero());
-      if (!ls.length) return [];
-      const items = ls.map((l) => ({ ledgerId: l.id, name: l.name, amount: mov.get(l.id)!.times(sign) }));
-      return [{ groupId: g.id, name: g.name, amount: sum(items.map((i) => i.amount)), ledgers: items }];
-    });
+    const walk = (g: G, depth: number): { groupId: string; name: string; depth: number; amount: Decimal; ledgers: { ledgerId: string; name: string; amount: Decimal }[] }[] => {
+      const amount = rollup(c, g, mov).times(sign);
+      const ledgers = (c.own.get(g.id) ?? []).filter((l) => !(mov.get(l.id) ?? ZERO()).isZero())
+        .map((l) => ({ ledgerId: l.id, name: l.name, amount: mov.get(l.id)!.times(sign) }));
+      const children = (c.kids.get(g.id) ?? []).flatMap((child) => walk(child, depth + 1));
+      return amount.isZero() && !ledgers.length && !children.length ? [] :
+        [{ groupId: g.id, name: g.name, depth, amount, ledgers }, ...children];
+    };
+    const roots = c.roots.filter((g) => g.nature === nature && g.affects_gross_profit === trading);
+    return { rows: roots.flatMap((g) => walk(g, 0)), total: sum(roots.map((g) => rollup(c, g, mov).times(sign))) };
   };
-  const fmt = (xs: ReturnType<typeof side>) => xs.map((x) => ({
+  const fmt = (xs: ReturnType<typeof side>['rows']) => xs.map((x) => ({
     ...x, amount: money(x.amount), ledgers: x.ledgers.map((l) => ({ ...l, amount: money(l.amount) })),
   }));
-  const tot = (xs: ReturnType<typeof side>) => sum(xs.map((x) => x.amount));
   const [ti, te, pi, pe] = [side('income', true), side('expense', true), side('income', false), side('expense', false)];
   const s = await stockTotals(tx, companyId, [addDays(from, -1), to]);
-  const grossProfit = tot(ti).plus(s.at[1]).minus(tot(te)).minus(s.at[0]);
+  const grossProfit = ti.total.plus(s.at[1]).minus(te.total).minus(s.at[0]);
   return {
-    trading: { openingStock: money(s.at[0]), closingStock: money(s.at[1]), income: fmt(ti), expense: fmt(te), grossProfit: money(grossProfit) },
-    pl: { income: fmt(pi), expense: fmt(pe) },
-    netProfit: money(grossProfit.plus(tot(pi)).minus(tot(pe))),
+    trading: { openingStock: money(s.at[0]), closingStock: money(s.at[1]), income: fmt(ti.rows), expense: fmt(te.rows), grossProfit: money(grossProfit) },
+    pl: { income: fmt(pi.rows), expense: fmt(pe.rows) },
+    netProfit: money(grossProfit.plus(pi.total).minus(pe.total)),
   };
 }
 
@@ -184,6 +187,43 @@ export async function dayBook(tx: Tx, companyId: string, from: string, to: strin
     id: v.id, date: v.date, number: v.number, typeName: v.type_name, status: v.status, narration: v.narration,
     entries: (byV.get(v.id) ?? []).map((l) => ({ ledgerName: l.name, ...splitDrCr(l.amount) })),
   }));
+}
+
+/** Cash and bank movements, with each account's opening and running balance. Contra transfers net to zero in the total. */
+export async function cashBankBook(tx: Tx, companyId: string, from: string, to: string) {
+  const c = await chart(tx, companyId);
+  const accounts = c.ledgers.flatMap((l) => {
+    const kind = c.groupOf.get(l.group_id)?.behaves_as;
+    return kind === 'cash' || kind === 'bank' ? [{ ...l, kind }] : [];
+  });
+  const opening = await ledgerBalances(tx, companyId, { to: addDays(from, -1) });
+  const { rows: entries } = accounts.length ? await sql<{
+    ledger_id: string; voucher_id: string; date: string; number: string; type_name: string;
+    particulars: string; amount: string;
+  }>`select e.ledger_id, v.id as voucher_id, to_char(v.date, 'YYYY-MM-DD') as date,
+      v.number, vt.name as type_name, coalesce(v.narration, '') as particulars, e.amount::text as amount
+    from voucher_entries e join vouchers v on v.id = e.voucher_id join voucher_types vt on vt.id = v.voucher_type_id
+    where v.company_id = ${companyId} and v.status = 'active' and v.date between ${from}::date and ${to}::date
+      and e.ledger_id = any(${accounts.map((a) => a.id)}::uuid[])
+    order by v.date, v.created_at, v.id, e.line_no`.execute(tx) : { rows: [] as {
+      ledger_id: string; voucher_id: string; date: string; number: string; type_name: string; particulars: string; amount: string;
+    }[] };
+  const out = accounts.map((a) => {
+    const start = opening.get(a.id) ?? ZERO();
+    let running = start;
+    const rows = entries.filter((e) => e.ledger_id === a.id).map((e) => {
+      running = running.plus(parseMoney(e.amount));
+      return { date: e.date, voucherId: e.voucher_id, number: e.number, typeName: e.type_name,
+        particulars: e.particulars, ...splitDrCr(e.amount), running: money(running) };
+    });
+    return { ledgerId: a.id, name: a.name, kind: a.kind, opening: money(start),
+      movement: money(running.minus(start)), closing: money(running), rows };
+  });
+  return { accounts: out, totals: {
+    opening: money(sum(out.map((a) => parseMoney(a.opening)))),
+    movement: money(sum(out.map((a) => parseMoney(a.movement)))),
+    closing: money(sum(out.map((a) => parseMoney(a.closing)))),
+  } };
 }
 
 /** Returns null when the ledger isn't in the company. */

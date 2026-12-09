@@ -65,6 +65,12 @@ export class ReportsController {
     return withOrgTx(this.db, ctx.orgId, (tx) => st.dayBook(tx, ctx.companyId!, f, t));
   }
 
+  @Get('reports/cash-bank-book') @Requires('report.view')
+  cashBankBook(@Ctx() ctx: RequestCtx, @Query('from') from?: string, @Query('to') to?: string) {
+    const [f, t] = rangeOf(from, to);
+    return withOrgTx(this.db, ctx.orgId, (tx) => st.cashBankBook(tx, ctx.companyId!, f, t));
+  }
+
   @Get('ledgers/:id/statement') @Requires('report.view')
   async statement(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Query('from') from?: string, @Query('to') to?: string) {
     if (!UUID.test(id)) throw notFound();
