@@ -101,6 +101,18 @@ export interface EditLogTable {
   before: unknown | null; after: unknown | null; actor_user_id: string | null; actor_app_id: string | null;
   ip: string | null; at: Generated<Date>;
 }
+export interface DocumentDraftsTable {
+  id: Id; org_id: string; company_id: string; doc_type: 'voucher';
+  status: Generated<'draft' | 'pending' | 'posted' | 'discarded'>;
+  body: ColumnType<VoucherDraftBody, string, string>;
+  idempotency_key: string; created_by_user_id: string; approved_by_user_id: string | null; return_reason: string | null;
+  voucher_id: string | null; version: Generated<number>; created_at: Ts; updated_at: Ts;
+}
+export interface VoucherDraftBody {
+  voucherTypeId: string; date: string; number?: string; narration?: string; partyLedgerId?: string;
+  lines: { ledgerId: string; dr?: string; cr?: string; narration?: string; instrumentNo?: string;
+    instrumentDate?: string; bills?: { kind: 'new_ref' | 'agst_ref' | 'advance' | 'on_account'; billName?: string; dueDate?: string; amount: string }[] }[];
+}
 
 export interface GstTaxLedgersTable {
   org_id: string; company_id: string; gst_registration_id: string;
@@ -229,6 +241,7 @@ export interface DB {
   bill_allocations: BillAllocationsTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
+  document_drafts: DocumentDraftsTable;
   gst_tax_ledgers: GstTaxLedgersTable;
   items: ItemsTable;
   invoices: InvoicesTable;

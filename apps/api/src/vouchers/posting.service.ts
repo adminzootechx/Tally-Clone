@@ -116,30 +116,11 @@ export class PostingService {
   // ---------- create ----------
   async create(ctx: RequestCtx, body: unknown, key: string | undefined) {
     if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
-    const { input, lines } = parseInput(body);
     const companyId = ctx.companyId!;
     const find = (tx: Tx) => tx.selectFrom('vouchers').select('id')
       .where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
     try {
-      return await withOrgTx(this.db, ctx.orgId, async (tx) => {
-        const co = await this.lockCompany(tx, ctx);
-        const seen = await find(tx);
-        if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
-
-        const p = await this.prepare(tx, ctx, input, lines, co);
-        const number = p.type.numbering === 'auto'
-          ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: p.type.id, fy: p.fy, prefix: p.type.prefix })
-          : this.manualNumber(input);
-        const { id } = await this.guardNumber(p.type.name, p.fy, number, () => tx.insertInto('vouchers').values({
-          org_id: ctx.orgId, company_id: companyId, voucher_type_id: p.type.id, number, fy: p.fy, date: input.date,
-          narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
-          mode: 'accounting', source: 'ui', idempotency_key: key, created_by_user_id: ctx.userId,
-        }).returning('id').executeTakeFirstOrThrow());
-        await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
-        const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
-        await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'create', after: voucher });
-        return { created: true, voucher };
-      });
+      return await withOrgTx(this.db, ctx.orgId, (tx) => this.createIn(tx, ctx, body, key));
     } catch (e: any) {
       if (e?.code === '23505' && String(e.constraint).includes('idempotency_key')) {
         return withOrgTx(this.db, ctx.orgId, async (tx) => {
@@ -150,6 +131,29 @@ export class PostingService {
       }
       return mapDbError(e);
     }
+  }
+
+  /** Same posting path for direct entry and an approved draft; caller owns the transaction. */
+  async createIn(tx: Tx, ctx: RequestCtx, body: unknown, key: string) {
+    if (!UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
+    const { input, lines } = parseInput(body);
+    const companyId = ctx.companyId!;
+    const co = await this.lockCompany(tx, ctx);
+    const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
+    if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+    const p = await this.prepare(tx, ctx, input, lines, co);
+    const number = p.type.numbering === 'auto'
+      ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: p.type.id, fy: p.fy, prefix: p.type.prefix })
+      : this.manualNumber(input);
+    const { id } = await this.guardNumber(p.type.name, p.fy, number, () => tx.insertInto('vouchers').values({
+      org_id: ctx.orgId, company_id: companyId, voucher_type_id: p.type.id, number, fy: p.fy, date: input.date,
+      narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
+      mode: 'accounting', source: 'ui', idempotency_key: key, created_by_user_id: ctx.userId,
+    }).returning('id').executeTakeFirstOrThrow());
+    await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+    const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
+    await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'create', after: voucher });
+    return { created: true, voucher };
   }
 
   // ---------- alter ----------
@@ -168,6 +172,9 @@ export class PostingService {
         if (!perms.includes('voucher.alter_any') && old.created_by_user_id !== ctx.userId) throw this.forbidden();
         this.checkEditable(old);
         await this.checkNotReconciled(tx, id);
+        const approved = await tx.selectFrom('document_drafts').select('id')
+          .where('company_id', '=', companyId).where('voucher_id', '=', id).where('status', '=', 'posted').executeTakeFirst();
+        if (approved) throw new AppError('APPROVED_VOUCHER_READONLY', 'Cancel this approved voucher and submit a new draft for approval.', 409);
         if (old.mode === 'invoice') throw new AppError('INVOICE_READONLY', 'Cancel this invoice and enter it again.', 409);
         if (old.version !== version) this.conflict();
         if (input.voucherTypeId !== old.voucher_type_id) {
