@@ -4,7 +4,7 @@ import { LogOut, Menu, Plus, Search, X } from 'lucide-react';
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { call, Company, Group, Item, Ledger, Me, Reg, setToken, signedIn, useGet, VType } from './api';
-import { Auth } from './screens/auth';
+import { Preview } from './screens/preview';
 import { Banking } from './screens/banking';
 import { Home } from './screens/home';
 import { Invoice, InvoiceList, Proforma, ProformaList } from './screens/invoice';
@@ -34,12 +34,12 @@ const NAV: [string, string, string[]][] = [
 const FKEYS: Record<string, string> = { F4: '/vouchers/new/contra', F5: '/vouchers/new/payment', F6: '/vouchers/new/receipt', F7: '/vouchers/new/journal', F8: '/sales/new', F9: '/purchases/new' };
 
 function Root() {
-  const [inside, setInside] = useState(signedIn());
+  const inside = signedIn();
   const me = useGet<Me>(inside ? '/me' : null);
   const [coId, setCo] = useState<string | null>(() => { try { return localStorage.getItem('bahi.company'); } catch { return null; } });
   const pick = (id: string) => { try { localStorage.setItem('bahi.company', id); } catch { /* remembered for this visit only */ } setCo(id); go('/'); };
-  if (!inside) return <Auth onDone={() => { go('/'); setInside(true); me.reload(); }} />;
-  if (me.error) return <main><Msg kind="bad">{me.error} <button className="btn plain" onClick={me.reload}>Try again</button></Msg></main>;
+  if (!inside) return <Preview />;
+  if (me.error) return <Preview liveError={me.error} onRetry={me.reload} />;
   if (!me.data) return <main><Skeleton /></main>;
   const co = me.data.companies.find((c) => c.id === coId) ?? me.data.companies[0];
   if (!co) return <main><NewCompany first onDone={(id) => { me.reload(); pick(id); }} /></main>;
