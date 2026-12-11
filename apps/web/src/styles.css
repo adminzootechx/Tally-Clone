@@ -192,6 +192,7 @@ dialog::backdrop { background: rgba(28, 39, 51, 0.4); }
 .proof .end span:last-child { border-bottom: 3px double #8fcbae; }
 .auth-r { display: grid; align-content: center; padding: clamp(20px, 5vw, 64px); background: var(--paper); }
 .auth-r form { display: grid; gap: 16px; width: min(400px, 100%); margin: 0 auto; }
+.auth-form { display: grid; gap: 16px; }
 
 .fab { display: none; }
 @media (max-width: 1080px) {

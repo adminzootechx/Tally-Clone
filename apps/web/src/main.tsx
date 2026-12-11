@@ -34,11 +34,12 @@ const NAV: [string, string, string[]][] = [
 const FKEYS: Record<string, string> = { F4: '/vouchers/new/contra', F5: '/vouchers/new/payment', F6: '/vouchers/new/receipt', F7: '/vouchers/new/journal', F8: '/sales/new', F9: '/purchases/new' };
 
 function Root() {
+  const [, refreshAuth] = useState(0);
   const inside = signedIn();
   const me = useGet<Me>(inside ? '/me' : null);
   const [coId, setCo] = useState<string | null>(() => { try { return localStorage.getItem('bahi.company'); } catch { return null; } });
   const pick = (id: string) => { try { localStorage.setItem('bahi.company', id); } catch { /* remembered for this visit only */ } setCo(id); go('/'); };
-  if (!inside) return <Preview />;
+  if (!inside) return <Preview onAuthenticated={() => refreshAuth((n) => n + 1)} />;
   if (me.error) return <Preview liveError={me.error} onRetry={me.reload} />;
   if (!me.data) return <main><Skeleton /></main>;
   const co = me.data.companies.find((c) => c.id === coId) ?? me.data.companies[0];

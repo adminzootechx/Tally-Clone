@@ -1,11 +1,13 @@
 import { Check, Menu, X } from 'lucide-react';
-import { useState } from 'react';
-import { inr, Msg, Page } from '../ui';
+import { FormEvent, useState } from 'react';
+import { ApiError, post, setToken } from '../api';
+import { Dialog, inr, Msg, Page, Text } from '../ui';
 
 // The public entry point is an illustrative view of the workspace. It never
 // calls a protected API or displays another organisation's accounting data.
-export function Preview({ liveError, onRetry }: { liveError?: string; onRetry?: () => void }) {
+export function Preview({ liveError, onRetry, onAuthenticated }: { liveError?: string; onRetry?: () => void; onAuthenticated?: () => void }) {
   const [menu, setMenu] = useState(false);
+  const [auth, setAuth] = useState<'login' | 'signup' | null>(null);
   return (
     <>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
@@ -16,11 +18,12 @@ export function Preview({ liveError, onRetry }: { liveError?: string; onRetry?: 
           </a>
           <button className="chip burger" aria-expanded={menu} aria-label={menu ? 'Close menu' : 'Open menu'} onClick={() => setMenu(!menu)}>{menu ? <X size={18} /> : <Menu size={18} />}</button>
           <nav className="nav" aria-label="Primary"><a href="#/" aria-current="page" onClick={() => setMenu(false)}>Home</a></nav>
-          <div className="row tools"><span className="chip">Sample company</span></div>
+          <div className="row tools"><span className="chip">Sample company</span><button className="chip" onClick={() => { setMenu(false); setAuth('login'); }}>Sign in</button></div>
         </div>
       </header>
       <main id="main" tabIndex={-1} style={{ outline: 'none' }}>
-        <Page title="Your business at a glance" lead="Sample dashboard. These figures are illustrative and are not live company data.">
+        <Page title="Your business at a glance" lead="Sample dashboard. These figures are illustrative and are not live company data."
+          actions={<><button className="btn" onClick={() => setAuth('login')}>Sign in</button><button className="btn pri" onClick={() => setAuth('signup')}>Create account</button></>}>
           {liveError && <Msg kind="warn">Live company data is unavailable: {liveError} {onRetry && <button className="btn plain" onClick={onRetry}>Try again</button>}</Msg>}
           <section className="scheds" aria-label="Sample position">
             <article className="sched"><div className="sched-h"><h2>Cash and bank</h2></div>
@@ -63,6 +66,48 @@ export function Preview({ liveError, onRetry }: { liveError?: string; onRetry?: 
           </article>
         </Page>
       </main>
+      {auth && <AuthDialog mode={auth} onMode={setAuth} onClose={() => setAuth(null)} onAuthenticated={onAuthenticated ?? (() => location.reload())} />}
     </>
   );
+}
+
+function AuthDialog({ mode, onMode, onClose, onAuthenticated }: {
+  mode: 'login' | 'signup'; onMode: (mode: 'login' | 'signup') => void; onClose: () => void; onAuthenticated: () => void;
+}) {
+  const [form, setForm] = useState({ orgName: '', name: '', email: '', password: '' });
+  const [error, setError] = useState<ApiError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const update = (field: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [field]: value }));
+  const switchMode = (next: 'login' | 'signup') => { setError(null); onMode(next); };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const data = mode === 'signup' ? form : { email: form.email, password: form.password };
+      const result = await post<{ token: string }>(`/auth/${mode}`, data);
+      setToken(result.token);
+      onAuthenticated();
+      onClose();
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Dialog title={mode === 'signup' ? 'Create account' : 'Sign in'} onClose={onClose}>
+    <form className="auth-form" onSubmit={submit} noValidate>
+      <p className="muted">{mode === 'signup' ? 'Create an organisation, then set up your first company.' : 'Sign in to see your companies and the full workspace.'}</p>
+      {error && !error.field && <Msg kind="bad">{error.message}</Msg>}
+      {mode === 'signup' && <>
+        <Text label="Organisation name" value={form.orgName} set={update('orgName')} error={error?.field === 'orgName' ? error.message : undefined} autoComplete="organization" autoFocus />
+        <Text label="Your name" value={form.name} set={update('name')} error={error?.field === 'name' ? error.message : undefined} autoComplete="name" />
+      </>}
+      <Text label="Email" type="email" value={form.email} set={update('email')} error={error?.field === 'email' ? error.message : undefined} autoComplete="email" autoFocus={mode === 'login'} />
+      <Text label="Password" type="password" value={form.password} set={update('password')} error={error?.field === 'password' ? error.message : undefined} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} hint={mode === 'signup' ? 'Use at least 10 characters.' : undefined} />
+      <button className="btn pri" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}</button>
+      <button type="button" className="btn plain" onClick={() => switchMode(mode === 'signup' ? 'login' : 'signup')}>
+        {mode === 'signup' ? 'Already have an account? Sign in' : 'New to Bahi? Create account'}
+      </button>
+    </form>
+  </Dialog>;
 }
