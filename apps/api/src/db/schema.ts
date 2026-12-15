@@ -69,7 +69,8 @@ export interface LedgersTable {
   opening_amount: Generated<string>; billwise: Generated<boolean>; default_credit_days: number | null;
   credit_limit: string | null; cost_centre_applicable: Generated<boolean>; gstin: string | null;
   party_state_code: string | null; bank_account_no_last4: string | null; reconciled_upto: string | null;
-  active: Generated<boolean>; is_system: Generated<boolean>; role: 'round_off' | 'tds_payable' | null;
+  active: Generated<boolean>; is_system: Generated<boolean>; role: 'round_off' | 'tds_payable' | 'exchange' | 'unrealised_exchange' | null;
+  currency: string | null;
   address: string | null; party_id: string | null;
 }
 export interface VoucherTypesTable {
@@ -90,11 +91,19 @@ export interface VoucherEntriesTable {
   id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; ledger_id: string;
   amount: string; line_narration: string | null; bank_date: string | null; instrument_no: string | null;
   instrument_date: string | null; payment_mode: string | null;
+  fx_currency: string | null; fx_amount: string | null; fx_rate: string | null; fx_rate_date: string | null; fx_rate_source: string | null;
 }
 export interface BillAllocationsTable {
   id: Id; org_id: string; company_id: string; entry_id: string; party_ledger_id: string;
   kind: 'new_ref' | 'agst_ref' | 'advance' | 'on_account'; bill_name: string; bill_date: string;
-  due_date: string | null; amount: string;
+  due_date: string | null; amount: string; fx_amount: string | null;
+}
+export interface ExchangeRatesTable {
+  id: Id; seq: Generated<string>; org_id: string; company_id: string; currency: string; rate_date: string; rate: string; source: string;
+  created_by_user_id: string; created_at: Ts;
+}
+export interface FxRevaluationsTable {
+  id: Id; org_id: string; company_id: string; date: string; rates: unknown; voucher_id: string; reversal_id: string;
 }
 export interface CostCategoriesTable { id: Id; org_id: string; company_id: string; name: string; created_at: Ts }
 export interface CostCentresTable {
@@ -267,6 +276,8 @@ export interface DB {
   vouchers: VouchersTable;
   voucher_entries: VoucherEntriesTable;
   bill_allocations: BillAllocationsTable;
+  exchange_rates: ExchangeRatesTable;
+  fx_revaluations: FxRevaluationsTable;
   cost_categories: CostCategoriesTable;
   cost_centres: CostCentresTable;
   cost_allocations: CostAllocationsTable;

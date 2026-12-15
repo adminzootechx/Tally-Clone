@@ -4,18 +4,18 @@ import type { DB } from '../db/database';
 import { ledgerBalances } from './balances';
 
 export type Side = 'receivable' | 'payable';
-export interface Bill { billName: string; billDate: string; dueDate: string | null; pending: { dr: string; cr: string }; overdueDays: number }
+export interface Bill { billName: string; billDate: string; dueDate: string | null; pending: { dr: string; cr: string }; overdueDays: number; fxPending?: { currency: string; dr: string; cr: string } }
 
 const day = (s: string) => Date.parse(s + 'T00:00:00Z') / 86400000;
 
 /** Open bills (kind new_ref/agst_ref/advance, net <> 0) of the given party ledgers. `amount` is Dr+. */
 async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: string[], asOf: string, excludeVoucherId?: string) {
   if (!ledgerIds.length) return [];
-  const { rows } = await sql<{ party: string; bill_name: string; bill_date: string; due_date: string | null; amount: string }>`
+  const { rows } = await sql<{ party: string; bill_name: string; bill_date: string; due_date: string | null; amount: string; fx: string | null; currency: string | null }>`
     select b.party_ledger_id as party, b.bill_name,
            to_char(min(b.bill_date), 'YYYY-MM-DD') as bill_date,
            to_char(min(b.due_date) filter (where b.kind = 'new_ref'), 'YYYY-MM-DD') as due_date,
-           sum(b.amount)::text as amount
+           sum(b.amount)::text as amount, sum(b.fx_amount)::text as fx, (select l.currency from ledgers l where l.id = b.party_ledger_id) as currency
     from bill_rows b
     where b.company_id = ${companyId} and b.posted_on <= ${asOf}::date
       ${excludeVoucherId ? sql`and b.voucher_id is distinct from ${excludeVoucherId}::uuid` : sql``}
@@ -27,7 +27,7 @@ async function openBills(tx: Transaction<DB>, companyId: string, ledgerIds: stri
     party: r.party, amount: parseMoney(r.amount),
     bill: {
       billName: r.bill_name, billDate: r.bill_date, dueDate: r.due_date,
-      pending: splitDrCr(r.amount),
+      pending: splitDrCr(r.amount), ...(r.currency && r.fx ? { fxPending: { currency: r.currency, ...splitDrCr(r.fx) } } : {}),
       overdueDays: r.due_date ? Math.max(0, day(asOf) - day(r.due_date)) : 0,
     } as Bill,
   }));

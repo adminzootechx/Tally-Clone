@@ -13,3 +13,4 @@ export * from './costs';
 export * from './cashflow';
 export * from './recurring';
 export * from './depreciation';
+export * from './fx';

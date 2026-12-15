@@ -29,6 +29,7 @@ export class OpeningBillsController {
       const co = await this.posting.lockCompany(tx, ctx);
       const ledger = await this.ledger(tx, ctx, id);
       if (!ledger.billwise) throw new AppError('BILLS_NOT_ALLOWED', "This ledger isn't tracked bill by bill.", 400);
+      if (ledger.currency) throw new AppError('FX_OPENING', 'Bring in foreign opening bills with a journal, so each has its amount and rate.', 400);
       if (co.lockedUntil) throw new AppError('PERIOD_LOCKED', "Opening bills can't change after a period is locked.", 400);
       rows.forEach((r, i) => {
         if (co.booksFrom && r.billDate > co.booksFrom) {
@@ -49,7 +50,7 @@ export class OpeningBillsController {
   }
 
   private async ledger(tx: Tx, ctx: RequestCtx, id: string) {
-    const l = UUID.test(id) ? await tx.selectFrom('ledgers').select(['id', 'billwise', 'opening_amount']).where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
+    const l = UUID.test(id) ? await tx.selectFrom('ledgers').select(['id', 'billwise', 'opening_amount', 'currency']).where('id', '=', id).where('company_id', '=', ctx.companyId!).executeTakeFirst() : undefined;
     if (!l) throw new AppError('NOT_FOUND', 'Not found.', 404);
     return l;
   }

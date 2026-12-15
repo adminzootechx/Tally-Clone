@@ -18,6 +18,7 @@ import { BranchesTaxController } from './masters/branches-tax.controller';
 import { CostCentresController } from './masters/cost-centres.controller';
 import { AttachmentsController } from './attachments/attachments.controller';
 import { FixedAssetsController } from './assets/fixed-assets.controller';
+import { FxController } from './fx/fx.controller';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
@@ -32,7 +33,7 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, PartiesController, BranchesTaxController, CostCentresController, AttachmentsController, FixedAssetsController, StockController, InvoicesController, ProformaController, GstController, BankingController],
+  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, PartiesController, BranchesTaxController, CostCentresController, AttachmentsController, FixedAssetsController, FxController, StockController, InvoicesController, ProformaController, GstController, BankingController],
   providers: [
     InvoicesService,
     TradeService, ProformaService,

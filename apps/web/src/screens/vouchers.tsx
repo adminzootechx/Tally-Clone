@@ -1,4 +1,4 @@
-import { costSplitGaps, formatINR, parseMoney, toMoneyString } from '@bahi/shared';
+import { costSplitGaps, formatINR, fxValue, parseMoney, toMoneyString } from '@bahi/shared';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, call, CostCentres, get, nice, post, today, useGet, usePages } from '../api';
@@ -66,15 +66,20 @@ export function VoucherDrafts({ id, edit }: { id?: string; edit?: boolean }) {
 
 /** One bill reference of a line. A blank amount takes whatever the line has left. */
 interface Alloc { kind: 'agst_ref' | 'new_ref' | 'advance' | 'on_account'; billName: string; amount: string; dueDate?: string | null }
+/** The original amount of a line on a foreign-currency ledger; its rupees fill the debit or credit box. */
+interface FxIn { side: 'dr' | 'cr'; amount: string; rate: string; rateDate?: string; rateSource?: string }
+/** Rupees for the line, or blank while the amount or rate can't be read. */
+const fxSides = (x: FxIn) => { let v = ''; try { v = fxValue(x.amount, x.rate); } catch { /* still typing */ } return x.side === 'dr' ? { dr: v, cr: '' } : { dr: '', cr: v }; };
 /** One share of a line for a cost centre. */
 interface Cost { centreId: string; amount: string }
-interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; costs: Cost[]; mode: string; chequeNo: string; chequeDate: string; narration: string }
+interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; costs: Cost[]; fx?: FxIn; mode: string; chequeNo: string; chequeDate: string; narration: string }
 const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], costs: [], mode: '', chequeNo: '', chequeDate: '', narration: '' });
 /** How money moved on a bank line; the reference box takes the cheque number, UTR or transaction id. */
 export const MODES: [string, string][] = [['', 'Mode'], ['neft', 'NEFT'], ['rtgs', 'RTGS'], ['imps', 'IMPS'], ['upi', 'UPI'], ['bank_transfer', 'Bank transfer'], ['cheque', 'Cheque'], ['dd', 'Demand draft'], ['card', 'Card'], ['gateway', 'Payment gateway'], ['cash', 'Cash deposit']];
 const modeName = (m: string) => MODES.find(([k]) => k === m)?.[1] ?? m;
 const dec = (s: string) => { try { return parseMoney(s || '0'); } catch { return null; } };
-const pendingOf = (b: any): string => (Number(b.pending.dr) ? b.pending.dr : b.pending.cr);
+const pendingOf = (b: any): string => { const p = b.fxPending ?? b.pending; return Number(p.dr) ? p.dr : p.cr; };
+const amt = (cur: string | null | undefined, v: string) => (cur ? `${cur} ${v}` : inr(v));
 
 /**
  * How a line's cost split stands, per category, using the same rule the server posts by. null while an amount can't be read.
@@ -102,7 +107,8 @@ function centreOptions(cc: CostCentres) {
 
 /** What each bill reference comes to, and what of the line is left over. null while an amount can't be read. */
 function allocate(l: Line) {
-  const total = dec(l.dr || l.cr);
+  // Bills of a foreign party are settled in its currency.
+  const total = dec(l.fx ? l.fx.amount : l.dr || l.cr);
   const typed = l.bills.map((b) => (b.amount ? dec(b.amount) : null));
   if (!total || l.bills.some((b, i) => b.amount && !typed[i])) return null;
   const used = typed.reduce<ReturnType<typeof parseMoney>>((a, x) => (x ? a.plus(x) : a), parseMoney('0'));
@@ -137,7 +143,8 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   const [lines, setLines] = useState<Line[]>(() => (initial ? initial.lines.map((l: any): Line => ({
     ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, mode: l.paymentMode ?? '', chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
     // The unnamed remainder on account is worked out again from the line.
-    bills: (l.bills ?? []).filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName ?? '', amount: b.amount, dueDate: b.dueDate })),
+    bills: (l.bills ?? []).filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName ?? '', amount: b.fxAmount ?? b.amount, dueDate: b.dueDate })),
+    ...(l.fx ? { fx: { side: l.fx.dr ? 'dr' as const : 'cr' as const, amount: l.fx.dr || l.fx.cr, rate: l.fx.rate, rateDate: l.fx.rateDate, rateSource: l.fx.rateSource } } : {}),
     costs: (l.costs ?? []).map((c: any): Cost => ({ centreId: c.centreId, amount: c.amount })),
   })) : [blank(), blank()]));
   const cc = useGet<CostCentres>(`${base}/cost-centres`).data;
@@ -167,17 +174,29 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
 
   const pickLedger = (i: number, ledgerId: string) => {
     // The first free amount box is filled with what is still needed to balance.
-    const need = diff && !lines[i].dr && !lines[i].cr && !diff.isZero() ? (diff.gt(0) ? { cr: toMoneyString(diff) } : { dr: toMoneyString(diff.neg()) }) : {};
-    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], costs: [], mode: '', chequeNo: '', chequeDate: '' }), ...need });
+    const cur = led(ledgerId)?.currency;
+    const need = !cur && diff && !lines[i].dr && !lines[i].cr && !diff.isZero() ? (diff.gt(0) ? { cr: toMoneyString(diff) } : { dr: toMoneyString(diff.neg()) }) : {};
+    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], costs: [], mode: '', chequeNo: '', chequeDate: '', ...(cur ? { dr: '', cr: '', fx: { side: diff?.gt(0) ? 'cr' as const : 'dr' as const, amount: '', rate: '' } } : lines[i].fx ? { dr: '', cr: '', fx: undefined } : {}) }), ...need });
+    if (cur && ledgerId !== lines[i].ledgerId) {
+      // Start from the latest saved rate; it stays editable.
+      get<any>(`${base}/fx/rates/latest?currency=${cur}&on=${date}`).then((r) => r.rate && setLines((ls) => ls.map((l, j) => {
+        if (j !== i || l.ledgerId !== ledgerId || !l.fx || l.fx.rate) return l;
+        const fx = { ...l.fx, rate: r.rate, rateDate: r.date, rateSource: r.source };
+        return { ...l, fx, ...fxSides(fx) };
+      })), () => undefined);
+    }
     if (i === lines.length - 1) setLines((ls) => [...ls, blank()]);
   };
+  /** A rate typed by hand is no longer the saved one, so its date and source go. */
+  const setFx = (i: number, p: Partial<FxIn>) => { const fx = { ...lines[i].fx!, ...('rate' in p ? { rateDate: undefined, rateSource: undefined } : {}), ...p }; set(i, { fx, ...fxSides(fx) }); };
   const setBill = (i: number, k: number, p: Partial<Alloc>) => set(i, { bills: lines[i].bills.map((b, j) => (j === k ? { ...b, ...p } : b)) });
   /** Picking an open bill on an empty line fills the line with what is pending. */
   const pickBill = (i: number, k: number, value: string) => {
     const l = lines[i];
     if (!value.startsWith('a:')) { setBill(i, k, { kind: value as Alloc['kind'], billName: '', dueDate: undefined }); return; }
     const b = (bills[l.ledgerId] ?? []).find((x) => x.billName === value.slice(2));
-    const fill = b && !l.dr && !l.cr && l.bills.length === 1 ? (Number(b.pending.dr) ? { cr: b.pending.dr } : { dr: b.pending.cr }) : {};
+    const fxFill = b && l.fx && !l.fx.amount && l.bills.length === 1 ? { ...l.fx, side: Number((b.fxPending ?? b.pending).dr) ? 'cr' as const : 'dr' as const, amount: pendingOf(b) } : null;
+    const fill = fxFill ? { fx: fxFill, ...fxSides(fxFill) } : b && !l.fx && !l.dr && !l.cr && l.bills.length === 1 ? (Number(b.pending.dr) ? { cr: b.pending.dr } : { dr: b.pending.cr }) : {};
     // Never more than is pending: a bigger line leaves the rest for another bill or on account.
     const spare = allocate({ ...l, bills: l.bills.filter((_, j) => j !== k) })?.left;
     const amount = b && spare && spare.gt(0) ? toMoneyString(spare.lt(parseMoney(pendingOf(b))) ? spare : parseMoney(pendingOf(b))) : '';
@@ -193,7 +212,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
         ...(a.left.gt(0) ? [{ kind: 'on_account', amount: toMoneyString(a.left) }] : []),
       ] : undefined;
       return {
-        ledgerId: l.ledgerId, ...(l.dr ? { dr: l.dr } : { cr: l.cr }), ...(refs ? { bills: refs } : {}),
+        ledgerId: l.ledgerId, ...(l.fx ? { fx: { currency: led(l.ledgerId)?.currency, [l.fx.side]: l.fx.amount, rate: l.fx.rate, rateDate: l.fx.rateDate, rateSource: l.fx.rateSource } } : l.dr ? { dr: l.dr } : { cr: l.cr }), ...(refs ? { bills: refs } : {}),
         ...(l.costs.some((c) => c.centreId) ? { costs: l.costs.filter((c) => c.centreId).map((c) => ({ centreId: c.centreId, amount: c.amount })) } : {}),
         narration: l.narration || undefined, paymentMode: l.mode || undefined, instrumentNo: l.chequeNo.trim() || undefined, instrumentDate: l.chequeDate || undefined,
       };
@@ -241,18 +260,23 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
               <tr key={i}>
                 <td className="wide" data-l="Ledger"><Combo label={`Ledger, line ${i + 1}`} value={l.ledgerId} options={kind === 'contra' ? cashBank : all} invalid={!!bad} onPick={(x) => pickLedger(i, x)} onCreate={can('masters.manage') ? (name) => setCreate({ i, name }) : undefined} />
                   {L && <span className="hint">{groupOf(L)?.name}</span>}</td>
-                <td data-l="Debit"><input className="in num" inputMode="decimal" aria-label={`Debit, line ${i + 1}`} aria-invalid={dec(l.dr) === null} value={l.dr} onChange={(e) => set(i, { dr: e.target.value, cr: e.target.value ? '' : l.cr })} /></td>
-                <td data-l="Credit"><input className="in num" inputMode="decimal" aria-label={`Credit, line ${i + 1}`} aria-invalid={dec(l.cr) === null} value={l.cr} onChange={(e) => set(i, { cr: e.target.value, dr: e.target.value ? '' : l.dr })} /></td>
+                <td data-l="Debit"><input className="in num" inputMode="decimal" aria-label={`Debit, line ${i + 1}`} readOnly={!!l.fx} aria-invalid={dec(l.dr) === null} value={l.dr} onChange={(e) => set(i, { dr: e.target.value, cr: e.target.value ? '' : l.cr })} /></td>
+                <td data-l="Credit"><input className="in num" inputMode="decimal" aria-label={`Credit, line ${i + 1}`} readOnly={!!l.fx} aria-invalid={dec(l.cr) === null} value={l.cr} onChange={(e) => set(i, { cr: e.target.value, dr: e.target.value ? '' : l.dr })} /></td>
                 <td className="wide">{lines.length > 2 && <button type="button" className="btn plain icon" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}><Trash2 size={17} /></button>}</td>
               </tr>,
-              (bank || L?.billwise || split) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
+              (bank || L?.billwise || split || l.fx) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
+                {l.fx && L?.currency && <><div className="alloc">
+                  <select className="in" aria-label={`${L.currency} side, line ${i + 1}`} value={l.fx.side} onChange={(e) => setFx(i, { side: e.target.value as 'dr' | 'cr' })}><option value="dr">Debit in {L.currency}</option><option value="cr">Credit in {L.currency}</option></select>
+                  <input className="in num" inputMode="decimal" aria-label={`${L.currency} amount, line ${i + 1}`} placeholder={`${L.currency} amount`} value={l.fx.amount} onChange={(e) => setFx(i, { amount: e.target.value })} />
+                  <input className="in num" inputMode="decimal" aria-label={`Rupees for one ${L.currency}, line ${i + 1}`} placeholder={`₹ per ${L.currency}`} value={l.fx.rate} onChange={(e) => setFx(i, { rate: e.target.value })} /></div>
+                  <span className="hint">{l.fx.rateSource && l.fx.rateDate ? `Rate from ${l.fx.rateSource}, ${nice(l.fx.rateDate)}. ` : ''}Any difference from the rate a bill was booked at goes to Exchange Gain or Loss when you save.</span></>}
                 {bank && <div className="alloc"><select className="in" aria-label={`Payment mode, line ${i + 1}`} value={l.mode} onChange={(e) => set(i, { mode: e.target.value })}>{MODES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select><input className="in" aria-label={`Cheque or reference number, line ${i + 1}`} placeholder={l.mode === 'cheque' || l.mode === 'dd' ? 'Cheque number' : l.mode ? 'UTR or transaction id' : 'Cheque or reference number'} maxLength={50} value={l.chequeNo} onChange={(e) => set(i, { chequeNo: e.target.value })} />
                   <input className="in" type="date" aria-label={`Cheque or reference date, line ${i + 1}`} value={l.chequeDate} onChange={(e) => set(i, { chequeDate: e.target.value })} /></div>}
                 {L?.billwise && <>
                   {l.bills.map((b, k) => <div className="alloc" key={k}>
                     <select className="in" aria-label={`Bill ${k + 1}, line ${i + 1}`} value={b.kind === 'agst_ref' ? 'a:' + b.billName : b.kind} onChange={(e) => pickBill(i, k, e.target.value)}>
                       {b.kind === 'agst_ref' && !open.some((x) => x.billName === b.billName) && <option value={'a:' + b.billName}>{b.billName || 'Choose a bill'}</option>}
-                      {open.map((x) => <option key={x.billName} value={'a:' + x.billName}>Against {x.billName}, {inr(pendingOf(x))} pending</option>)}
+                      {open.map((x) => <option key={x.billName} value={'a:' + x.billName}>Against {x.billName}, {amt(L.currency, pendingOf(x))} pending</option>)}
                       <option value="new_ref">New bill</option><option value="advance">Advance</option><option value="on_account">On account</option></select>
                     {b.kind !== 'agst_ref' && b.kind !== 'on_account' ? <input className="in" aria-label={`Bill number ${k + 1}, line ${i + 1}`} placeholder="Bill number" maxLength={100} value={b.billName} onChange={(e) => setBill(i, k, { billName: e.target.value })} /> : <span />}
                     <input className="in num" inputMode="decimal" aria-label={`Bill amount ${k + 1}, line ${i + 1}`} placeholder={a && !b.amount && a.spare.gt(0) ? toMoneyString(a.spare) : 'Amount'} value={b.amount} onChange={(e) => setBill(i, k, { amount: e.target.value })} />
@@ -260,7 +284,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
                   </div>)}
                   <div className="row" style={{ gap: 12 }}>
                     <button type="button" className="btn plain" onClick={() => set(i, { bills: [...l.bills, open.some((x) => !l.bills.some((b) => b.billName === x.billName)) ? { kind: 'agst_ref', billName: '', amount: '' } : { kind: 'new_ref', billName: '', amount: '' }] })}><Plus size={16} aria-hidden /> {l.bills.length ? 'Another bill' : 'Set against bills'}</button>
-                    <span className="hint" role="status">{!a ? '' : a.left.isNegative() ? `Bills exceed the line by ${formatINR(a.left.abs())}` : !l.bills.length ? 'All on account' : a.left.gt(0) && a.complete ? `${formatINR(a.left)} stays on account` : !a.complete ? 'Give each bill an amount' : 'Fully set against bills'}</span>
+                    <span className="hint" role="status">{!a ? '' : a.left.isNegative() ? `Bills exceed the line by ${amt(L?.currency, toMoneyString(a.left.abs()))}` : !l.bills.length ? 'All on account' : a.left.gt(0) && a.complete ? `${amt(L?.currency, toMoneyString(a.left))} stays on account` : !a.complete ? 'Give each bill an amount' : 'Fully set against bills'}</span>
                   </div>
                 </>}
                 {split && <CostSplit l={l} i={i} cc={cc!} set={(costs) => set(i, { costs })} />}
@@ -305,14 +329,16 @@ function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any;
   const { base, company, can } = useApp();
   // A reversed voucher stays as posted; under reverse-only, nothing posted is altered or cancelled.
   const [repeat, setRepeat] = useState(false);
+  // Posted foreign amounts and rates never change, and next month's rate will be another one.
+  const foreign = v.lines.some((l: any) => l.fx);
   const live = v.status === 'active' && !v.reversedBy, fixable = live && company.voucherCorrection !== 'reverse_only';
   return (
     <Page title={`${typeName} ${v.number}`} lead={<>{nice(v.date)}{v.status === 'cancelled' && <span className="stamp">VOID</span>}{v.reversedBy && <span className="stamp">REVERSED</span>}</>}
-      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && fixable && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canReverse && live && !v.reversalOf && <ReverseButton v={v} />}{can('voucher.create') && v.status === 'active' && !v.reversalOf && <button className="btn" onClick={() => setRepeat(true)}>Repeat…</button>}{canCancel && fixable && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
+      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && fixable && !foreign && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canReverse && live && !v.reversalOf && <ReverseButton v={v} />}{can('voucher.create') && v.status === 'active' && !v.reversalOf && !foreign && <button className="btn" onClick={() => setRepeat(true)}>Repeat…</button>}{canCancel && fixable && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
       {v.reversedBy && <Msg kind="good">Reversed by <a href={'#/vouchers/' + v.reversedBy.id}>{v.reversedBy.number}</a>. Both stay in the books and net to zero.</Msg>}
       {v.reversalOf && <Msg kind="good">This reverses <a href={'#/vouchers/' + v.reversalOf.id}>{v.reversalOf.number}</a>.</Msg>}
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{(l.instrumentNo || l.paymentMode) && <div className="muted">{l.paymentMode ? modeName(l.paymentMode) + ' ' : 'Ref '}{l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
+        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a>{l.fx && <div className="muted">{l.fx.currency} {l.fx.dr || l.fx.cr} at ₹{l.fx.rate.replace(/\.?0+$/, '')}, {l.fx.rateSource}, {nice(l.fx.rateDate)}</div>}</td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{(l.instrumentNo || l.paymentMode) && <div className="muted">{l.paymentMode ? modeName(l.paymentMode) + ' ' : 'Ref '}{l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
       {repeat && <RepeatDialog v={v} onClose={() => setRepeat(false)} />}

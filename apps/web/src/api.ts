@@ -105,7 +105,7 @@ export interface Company { id: string; name: string; role: string; permissions: 
 export interface Me { id: string; name: string; email: string; companies: Company[] }
 export interface Ledger {
   id: string; name: string; groupId: string; gstin: string | null; partyStateCode: string | null; billwise: boolean; active: boolean;
-  address: string | null; creditLimit: string | null; balance: { dr: string; cr: string }; role: string | null; isSystem: boolean; openingAmount: string; defaultCreditDays: number | null; costCentres?: boolean;
+  address: string | null; creditLimit: string | null; balance: { dr: string; cr: string }; role: string | null; isSystem: boolean; openingAmount: string; defaultCreditDays: number | null; costCentres?: boolean; currency?: string | null;
 }
 export interface Group { id: string; name: string; parentId: string | null; nature: string; behavesAs: string | null; affectsGrossProfit: boolean }
 export interface Item { id: string; name: string; code: string | null; kind: string; unit: string; hsn: string | null; gstRate: string; cessRate: string; valuation: string; openingQty: string; openingValue: string; active: boolean }

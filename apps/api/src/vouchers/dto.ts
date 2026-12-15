@@ -1,9 +1,12 @@
-import { MoneyError, parseMoney, toMoneyString } from '@bahi/shared';
+import { fxValue, MoneyError, parseMoney, parseRate, splitDrCr, toMoneyString } from '@bahi/shared';
 import { AppError } from '../common/app-error';
 import { isoDate, UUID } from '../common/validate';
 
 export type BillKind = 'new_ref' | 'agst_ref' | 'advance' | 'on_account';
-export type BillIn = { kind: BillKind; billName?: string; dueDate?: string; amount: string };
+/** On a foreign line, bill amounts are sent in the foreign currency; posting turns them into rupees plus fxAmount. */
+export type BillIn = { kind: BillKind; billName?: string; dueDate?: string; amount: string; fxAmount?: string };
+/** The original amount of a line on a foreign-currency ledger. The line's rupees are worked out from it. */
+export type Fx = { currency: string; dr?: string; cr?: string; rate: string; rateDate: string; rateSource: string };
 /** A share of the line for one cost centre; positive, like a bill amount. */
 export type CostIn = { centreId: string; amount: string };
 export const PAYMENT_MODES = ['cash', 'cheque', 'dd', 'upi', 'neft', 'rtgs', 'imps', 'bank_transfer', 'card', 'gateway'] as const;
@@ -11,12 +14,12 @@ export type PaymentMode = (typeof PAYMENT_MODES)[number];
 export type CostOut = CostIn & { centreName: string; categoryId: string };
 export type LineIn = {
   ledgerId: string; dr?: string; cr?: string; narration?: string;
-  instrumentNo?: string; instrumentDate?: string; paymentMode?: PaymentMode; bills?: BillIn[]; costs?: CostIn[];
+  instrumentNo?: string; instrumentDate?: string; paymentMode?: PaymentMode; bills?: BillIn[]; costs?: CostIn[]; fx?: Fx;
 };
 export type VoucherInput = {
   voucherTypeId: string; date: string; number?: string; narration?: string; partyLedgerId?: string; lines: LineIn[];
 };
-export type BillOut = { kind: BillKind; billName: string; dueDate: string | null; amount: string };
+export type BillOut = { kind: BillKind; billName: string; dueDate: string | null; amount: string; fxAmount?: string };
 export type LineOut = Omit<LineIn, 'bills' | 'costs' | 'dr' | 'cr'> & { ledgerName: string; dr: string; cr: string; bills: BillOut[]; costs: CostOut[] };
 export type VoucherOut = Omit<VoucherInput, 'lines' | 'number'> & {
   id: string; number: string; fy: string; status: 'active' | 'cancelled'; version: number;
@@ -26,6 +29,9 @@ export type VoucherOut = Omit<VoucherInput, 'lines' | 'number'> & {
 
 /** A line after validation: signed Decimal-string amount (Dr +, Cr -). */
 export type ParsedLine = LineIn & { signed: string };
+
+/** Signed foreign amount of a line (Dr +, Cr -). */
+export const fxSigned = (fx: Fx): string => fx.dr || '-' + fx.cr;
 
 const bad = (msg: string, field?: string) => new AppError('BAD_REQUEST', msg, 400, field);
 
@@ -41,6 +47,24 @@ const money = <T>(fn: () => T, field: string): T => {
     throw e;
   }
 };
+
+function parseFx(x: any, date: string, f: string): Fx {
+  if (typeof x.currency !== 'string' || !/^[A-Z]{3}$/.test(x.currency) || x.currency === 'INR') throw bad('Enter a currency code like USD.', `${f}.currency`);
+  const amount = (v: unknown, k: string) => money(() => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const d = parseMoney(v as string);
+    if (d.lte(0)) throw new MoneyError();
+    return toMoneyString(d);
+  }, `${f}.${k}`);
+  const dr = amount(x.dr, 'dr'), cr = amount(x.cr, 'cr');
+  if (!dr === !cr) throw new AppError('INVALID_AMOUNT', new MoneyError().message, 400, `${f}.${dr ? 'dr' : 'cr'}`);
+  try { parseRate(x.rate); } catch (e) { throw bad((e as Error).message, `${f}.rate`); }
+  return {
+    currency: x.currency, ...(dr ? { dr } : { cr }), rate: x.rate,
+    rateDate: x.rateDate == null || x.rateDate === '' ? date : isoDate(x.rateDate, `${f}.rateDate`),
+    rateSource: text(x.rateSource, `${f}.rateSource`, 100)?.trim() || 'Entered by hand',
+  };
+}
 
 /** Shape-checks the body and turns each line into a signed amount. Never reads client totals. */
 export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] } {
@@ -70,8 +94,11 @@ export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] }
       if (d.lt(0)) throw new MoneyError();
       return toMoneyString(d);
     }, `${f}.${k}`);
-    const dr = side(l.dr, 'dr'), cr = side(l.cr, 'cr');
-    if (!dr === !cr) throw new AppError('INVALID_AMOUNT', new MoneyError().message, 400, `${f}.${dr ? 'dr' : 'cr'}`);
+    const fx = l.fx === undefined || l.fx === null ? undefined : parseFx(l.fx, date, `${f}.fx`);
+    // With a foreign amount, rupees are always worked out here, never taken from the client.
+    const own = fx ? splitDrCr(fxValue(fxSigned(fx), fx.rate)) : { dr: side(l.dr, 'dr'), cr: side(l.cr, 'cr') };
+    const dr = own.dr || undefined, cr = own.cr || undefined;
+    if (!dr === !cr || Number(dr ?? cr) === 0) throw new AppError('INVALID_AMOUNT', new MoneyError().message, 400, `${f}.${dr ? 'dr' : 'cr'}`);
     const signed = dr ?? '-' + cr;
     if (l.bills !== undefined && !Array.isArray(l.bills)) throw bad('bills must be a list.', `${f}.bills`);
     const bills = (l.bills ?? []).map((x: any, m: number): BillIn => {
@@ -106,6 +133,7 @@ export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] }
     }
     return {
       paymentMode: l.paymentMode || undefined,
+      ...(fx ? { fx } : {}),
       ledgerId: l.ledgerId, dr, cr, signed, bills, costs, narration: text(l.narration, `${f}.narration`),
       instrumentNo: text(l.instrumentNo, `${f}.instrumentNo`, 50),
       instrumentDate: l.instrumentDate == null || l.instrumentDate === '' ? undefined : isoDate(l.instrumentDate, `${f}.instrumentDate`),

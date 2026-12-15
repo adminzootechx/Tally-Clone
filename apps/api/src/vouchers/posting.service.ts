@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { costSplitGaps, fyOf, mirrorEntries, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
+import { costSplitGaps, fxValue, fyOf, mirrorEntries, parseMoney, settleFx, splitDrCr, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import type { RequestCtx } from '../auth/current';
@@ -8,13 +8,13 @@ import { AppError } from '../common/app-error';
 import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { BillIn, BillOut, CostOut, PaymentMode, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { BillIn, BillOut, CostOut, PaymentMode, LineOut, fxSigned, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
 import { checkDate, checkTypeRule, inr, mapDbError, niceDate } from './rules';
 import { nextNumber } from './numbering';
 
 type Tx = Transaction<DB>;
 export type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number; voucherCorrection: 'alter' | 'reverse_only' };
-type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string };
+type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string; fx_amount?: string | null };
 /** A cost allocation as stored: same sign as its entry. */
 type Cost = { centre_id: string; amount: string };
 
@@ -25,6 +25,8 @@ const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
 export interface Draft {
   typeId: string; date: string; narration?: string; partyLedgerId?: string; gstRegistrationId?: string; placeOfSupply?: string;
   mode: 'accounting' | 'invoice'; idempotencyKey: string;
+  /** Revaluation only: moves a foreign ledger's rupees without any foreign amount. */
+  revaluation?: boolean; reversalOfId?: string;
   /** Called with the voucher number and year once known, so a bill can be named after them. */
   lines: (number: string, fy: string) => { ledgerId: string; signed: string; narration?: string; bills?: BillIn[] }[];
 }
@@ -55,6 +57,7 @@ export class PostingService {
       .where('id', '=', d.typeId).where('company_id', '=', companyId).executeTakeFirstOrThrow();
     const number = await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: type.id, fy, prefix: type.prefix });
     const lines: ParsedLine[] = d.lines(number, fy).filter((l) => !parseMoney(l.signed).isZero());
+    if (!d.revaluation) await this.expandFx(tx, ctx, lines);
     const infos = await tx.selectFrom('ledgers').select(['id', 'billwise', 'default_credit_days'])
       .where('company_id', '=', companyId).where('id', 'in', lines.map((l) => l.ledgerId)).execute();
     const byId = new Map(infos.map((l) => [l.id, l]));
@@ -63,7 +66,7 @@ export class PostingService {
     const { id } = await tx.insertInto('vouchers').values({
       org_id: ctx.orgId, company_id: companyId, voucher_type_id: type.id, number, fy, date: d.date, narration: d.narration ?? null,
       party_ledger_id: d.partyLedgerId ?? null, gst_registration_id: d.gstRegistrationId ?? null, place_of_supply: d.placeOfSupply ?? null,
-      mode: d.mode, source: 'ui', idempotency_key: d.idempotencyKey, created_by_user_id: ctx.userId,
+      mode: d.mode, source: 'ui', idempotency_key: d.idempotencyKey, created_by_user_id: ctx.userId, reversal_of_id: d.reversalOfId ?? null,
     }).returning('id').executeTakeFirstOrThrow();
     await this.insertLines(tx, ctx, id, d.date, allocs, lines);
     const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
@@ -147,6 +150,7 @@ export class PostingService {
     const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
     if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
     if (direct) await this.checkPostLimit(tx, ctx, lines);
+    await this.expandFx(tx, ctx, lines);
     const p = await this.prepare(tx, ctx, input, lines, co);
     const number = p.type.numbering === 'auto'
       ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: p.type.id, fy: p.fy, prefix: p.type.prefix })
@@ -190,6 +194,10 @@ export class PostingService {
         }
         checkDate(old.date, co, false);
         await this.checkPostLimit(tx, ctx, lines);
+        if (await tx.selectFrom('voucher_entries').select('id').where('voucher_id', '=', id).where('fx_currency', 'is not', null).limit(1).executeTakeFirst()) {
+          throw new AppError('FX_VOUCHER_READONLY', "Foreign amounts and rates can't be changed once posted. Reverse or cancel this voucher and enter it again.", 409);
+        }
+        await this.expandFx(tx, ctx, lines, id);
         const p = await this.prepare(tx, ctx, input, lines, co, id);
         if (p.type.numbering === 'auto' && p.fy !== old.fy) {
           throw new AppError('FY_CHANGE', 'Move this voucher within its financial year, or cancel it and enter a new one.', 400, 'date');
@@ -274,10 +282,11 @@ export class PostingService {
         const num = type.numbering === 'auto'
           ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: type.id, fy, prefix: type.prefix })
           : this.manualNumber({ number } as VoucherInput);
-        const src = await tx.selectFrom('voucher_entries').select(['id', 'ledger_id as ledgerId', 'amount', 'line_narration as narration', 'payment_mode'])
+        const src = await tx.selectFrom('voucher_entries').select(['id', 'ledger_id as ledgerId', 'amount', 'line_narration as narration', 'payment_mode',
+          'fx_currency', 'fx_amount', 'fx_rate', ymd('fx_rate_date').as('fx_rate_date'), 'fx_rate_source'])
           .where('voucher_id', '=', old.id).orderBy('line_no').execute();
         const allocs = await tx.selectFrom('bill_allocations')
-          .select(['entry_id', 'kind', 'bill_name', 'amount', ymd('bill_date').as('bill_date'), ymd('due_date').as('due_date')])
+          .select(['entry_id', 'kind', 'bill_name', 'amount', 'fx_amount', ymd('bill_date').as('bill_date'), ymd('due_date').as('due_date')])
           .where('entry_id', 'in', src.map((e) => e.id)).execute();
         const costs = await tx.selectFrom('cost_allocations').select(['entry_id', 'centre_id', 'amount'])
           .where('entry_id', 'in', src.map((e) => e.id)).orderBy('seq').execute();
@@ -291,8 +300,9 @@ export class PostingService {
         }).returning('id').executeTakeFirstOrThrow());
         // Bills keep their names, dates and kinds so each one nets to zero against the original.
         await this.insertLines(tx, ctx, newId, date,
-          mirrored.map((e) => e.bills.map((b) => ({ kind: b.kind, bill_name: b.bill_name, bill_date: b.bill_date, due_date: b.due_date, amount: b.amount }))),
-          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined, paymentMode: (e.payment_mode ?? undefined) as PaymentMode | undefined })),
+          mirrored.map((e) => e.bills.map((b) => ({ kind: b.kind, bill_name: b.bill_name, bill_date: b.bill_date, due_date: b.due_date, amount: b.amount, fx_amount: b.fx_amount }))),
+          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined, paymentMode: (e.payment_mode ?? undefined) as PaymentMode | undefined,
+            ...(e.fx_currency ? { fx: { currency: e.fx_currency, ...splitDrCr(e.fx_amount!), rate: e.fx_rate!, rateDate: e.fx_rate_date, rateSource: e.fx_rate_source! } } : {}) })),
           mirrored.map((e) => (e.costs ?? []).map((x) => ({ centre_id: x.centre_id, amount: x.amount }))));
         await this.assertBillsCovered(tx, companyId, await this.billRefs(tx, newId));
         const voucher = await this.render(tx, ctx, await this.row(tx, ctx, newId));
@@ -432,6 +442,86 @@ export class PostingService {
     return r;
   }
 
+  /**
+   * Foreign-currency lines, in place. Checks each line against its ledger's currency, turns bill amounts into rupees, and
+   * relieves settled bills at the rate they are carried at. What is left over is the realised exchange difference, added
+   * to `lines` as one more line. Call after lockCompany, before bills are checked.
+   */
+  private async expandFx(tx: Tx, ctx: RequestCtx, lines: ParsedLine[], excludeId?: string) {
+    const companyId = ctx.companyId!;
+    const infos = await tx.selectFrom('ledgers').select(['id', 'name', 'currency', 'billwise']).where('company_id', '=', companyId)
+      .where('id', 'in', lines.map((l) => l.ledgerId)).execute();
+    const byId = new Map(infos.map((l) => [l.id, l]));
+    const left = new Map<string, { fx: ReturnType<typeof parseMoney>; base: ReturnType<typeof parseMoney> }>();
+    let realised = parseMoney('0');
+    for (const [i, l] of lines.entries()) {
+      const led = byId.get(l.ledgerId), f = `lines[${i}]`;
+      if (!led) continue; // reported by the ledger checks that follow
+      if (!l.fx) {
+        if (led.currency) throw new AppError('FX_REQUIRED', `${led.name} is kept in ${led.currency}. Enter the ${led.currency} amount and rate.`, 400, `${f}.fx`);
+        continue;
+      }
+      if (!led.currency) throw new AppError('FX_NOT_ALLOWED', `${led.name} is kept in rupees.`, 400, `${f}.fx`);
+      if (led.currency !== l.fx.currency) throw new AppError('BAD_REQUEST', `${led.name} is kept in ${led.currency}.`, 400, `${f}.fx.currency`);
+      const bills = l.bills ?? [];
+      if (!led.billwise || !bills.length) continue;
+      const { currency, rate } = l.fx, neg = parseMoney(l.signed).isNegative(), value = parseMoney(l.signed).abs();
+      const sum = bills.reduce((s, b) => s.plus(parseMoney(b.amount)), parseMoney('0')), whole = parseMoney(fxSigned(l.fx)).abs();
+      if (!sum.eq(whole)) {
+        throw new AppError('BILL_ALLOC_MISMATCH', `Bill amounts add up to ${currency} ${toMoneyString(sum)}, but the line is ${currency} ${toMoneyString(whole)}.`, 400, `${f}.bills`);
+      }
+      const base: ReturnType<typeof parseMoney>[] = [];
+      let valued = parseMoney('0');
+      for (const [m, b] of bills.entries()) {
+        valued = valued.plus(parseMoney(fxValue(b.amount, rate)));
+        if (b.kind !== 'agst_ref' || !b.billName) { base.push(parseMoney(fxValue(b.amount, rate))); continue; }
+        const k = `${l.ledgerId}|${b.billName}`;
+        let p = left.get(k);
+        if (!p) {
+          const { rows: [r] } = await sql<{ fx: string; base: string }>`select coalesce(sum(fx_amount), 0)::text as fx, coalesce(sum(amount), 0)::text as base from bill_rows
+            where company_id = ${companyId} and party_ledger_id = ${l.ledgerId} and bill_name = ${b.billName} and kind <> 'on_account'
+              ${excludeId ? sql`and voucher_id is distinct from ${excludeId}::uuid` : sql``}`.execute(tx);
+          p = { fx: parseMoney(r.fx), base: parseMoney(r.base) };
+        }
+        // A bill is settled from the other side.
+        if (p.fx.isZero() || p.fx.isNegative() === neg) throw new AppError('BILL_NOT_FOUND', `No open bill ${b.billName} for this party.`, 400, `${f}.bills[${m}].billName`);
+        if (parseMoney(b.amount).gt(p.fx.abs())) {
+          throw new AppError('BILL_OVER_SETTLED', `Bill ${b.billName} has only ${currency} ${toMoneyString(p.fx.abs())} pending.`, 400, `${f}.bills[${m}].amount`);
+        }
+        const s = settleFx({ fx: toMoneyString(p.fx.abs()), base: toMoneyString(p.base.abs()) }, b.amount, rate);
+        base.push(parseMoney(s.carried));
+        const sign = neg ? -1 : 1;
+        left.set(k, { fx: p.fx.plus(parseMoney(b.amount).times(sign)), base: p.base.plus(parseMoney(s.carried).times(sign)) });
+      }
+      // Paise lost by rounding bill by bill belong to a bill raised here, if there is one.
+      const raised = bills.map((b) => b.kind !== 'agst_ref').lastIndexOf(true);
+      if (raised >= 0) base[raised] = base[raised].plus(value.minus(valued));
+      if (base.some((b) => b.lte(0))) throw new AppError('INVALID_AMOUNT', 'This amount comes to less than one paisa.', 400, `${f}.bills`);
+      const posted = base.reduce((s, b) => s.plus(b), parseMoney('0')), diff = value.minus(posted);
+      l.bills = bills.map((b, m) => ({ ...b, fxAmount: b.amount, amount: toMoneyString(base[m]) }));
+      l.signed = toMoneyString(neg ? posted.neg() : posted);
+      realised = realised.plus(neg ? diff.neg() : diff);
+    }
+    if (!realised.isZero()) {
+      lines.push({ ledgerId: await this.exchangeLedger(tx, ctx, 'exchange'), signed: toMoneyString(realised), narration: 'Realised exchange difference' });
+    }
+  }
+
+  /** The ledger for exchange differences, made the first time one is needed. */
+  async exchangeLedger(tx: Tx, ctx: RequestCtx, role: 'exchange' | 'unrealised_exchange'): Promise<string> {
+    const companyId = ctx.companyId!, name = role === 'exchange' ? 'Exchange Gain or Loss' : 'Unrealised Exchange Difference';
+    const had = await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where('role', '=', role).executeTakeFirst();
+    if (had) return had.id;
+    if (await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where(sql`lower(name)`, '=', name.toLowerCase()).executeTakeFirst()) {
+      throw new AppError('DUPLICATE_NAME', `Rename your ledger called ${name}: Bahi needs that name for exchange differences.`, 409);
+    }
+    const g = await tx.selectFrom('groups').select('id').where('company_id', '=', companyId).where('is_system', '=', true).where('nature', '=', 'expense')
+      .where('parent_id', 'is', null).where('affects_gross_profit', '=', false).executeTakeFirstOrThrow();
+    const after = await tx.insertInto('ledgers').values({ org_id: ctx.orgId, company_id: companyId, group_id: g.id, name, role }).returning(['id', 'name', 'role']).executeTakeFirstOrThrow();
+    await recordEdit(tx, ctx, { companyId, entity: 'ledger', entityId: after.id, action: 'create', after });
+    return after.id;
+  }
+
   /** All validation shared by create and alter; returns bill allocations per line. */
   private async prepare(tx: Tx, ctx: RequestCtx, input: VoucherInput, lines: ParsedLine[], co: Company, excludeId?: string) {
     const companyId = ctx.companyId!;
@@ -505,7 +595,7 @@ export class PostingService {
       return [];
     }
     // Tally behaviour: a bill-wise line with no bills is parked on account.
-    if (!bills.length) return [{ kind: 'on_account', bill_name: 'On Account', bill_date: date, due_date: null, amount: l.signed }];
+    if (!bills.length) return [{ kind: 'on_account', bill_name: 'On Account', bill_date: date, due_date: null, amount: l.signed, fx_amount: l.fx ? fxSigned(l.fx) : null }];
     const sum = bills.reduce((s, b) => s.plus(parseMoney(b.amount)), parseMoney('0'));
     if (!sum.eq(abs)) {
       throw new AppError('BILL_ALLOC_MISMATCH',
@@ -515,8 +605,9 @@ export class PostingService {
     for (let m = 0; m < bills.length; m++) {
       const b = bills[m], bf = `${f}.bills[${m}].billName`;
       const amount = toMoneyString(neg ? parseMoney(b.amount).neg() : parseMoney(b.amount));
+      const fx_amount = b.fxAmount ? (neg ? '-' : '') + b.fxAmount : null;
       if (b.kind === 'on_account') {
-        out.push({ kind: b.kind, bill_name: b.billName ?? 'On Account', bill_date: date, due_date: null, amount });
+        out.push({ kind: b.kind, bill_name: b.billName ?? 'On Account', bill_date: date, due_date: null, amount, fx_amount });
         continue;
       }
       if (!b.billName) throw new AppError('BILL_NAME_REQUIRED', 'Enter a bill name.', 400, bf);
@@ -534,7 +625,7 @@ export class PostingService {
       }
       const due = b.kind === 'new_ref'
         ? (b.dueDate ?? (led.default_credit_days != null ? addDays(date, led.default_credit_days) : null)) : (b.dueDate ?? null);
-      out.push({ kind: b.kind, bill_name: b.billName, bill_date: date, due_date: due, amount });
+      out.push({ kind: b.kind, bill_name: b.billName, bill_date: date, due_date: due, amount, fx_amount });
     }
     return out;
   }
@@ -546,11 +637,12 @@ export class PostingService {
         org_id: ctx.orgId, company_id: ctx.companyId!, voucher_id: voucherId, line_no: i + 1, ledger_id: l.ledgerId,
         amount: l.signed, line_narration: l.narration ?? null, instrument_no: l.instrumentNo ?? null,
         instrument_date: l.instrumentDate ?? null, payment_mode: l.paymentMode ?? null,
+        ...(l.fx ? { fx_currency: l.fx.currency, fx_amount: fxSigned(l.fx), fx_rate: l.fx.rate, fx_rate_date: l.fx.rateDate, fx_rate_source: l.fx.rateSource } : {}),
       }).returning('id').executeTakeFirstOrThrow();
       if (allocs[i].length) {
         await tx.insertInto('bill_allocations').values(allocs[i].map((a) => ({
           org_id: ctx.orgId, company_id: ctx.companyId!, entry_id: id, party_ledger_id: l.ledgerId,
-          kind: a.kind as any, bill_name: a.bill_name, bill_date: a.bill_date, due_date: a.due_date, amount: a.amount,
+          kind: a.kind as any, bill_name: a.bill_name, bill_date: a.bill_date, due_date: a.due_date, amount: a.amount, fx_amount: a.fx_amount ?? null,
         }))).execute();
       }
       if (costs[i]?.length) {
@@ -563,10 +655,11 @@ export class PostingService {
 
   private async render(tx: Tx, ctx: RequestCtx, v: VRow): Promise<VoucherOut> {
     const entries = await tx.selectFrom('voucher_entries as e').innerJoin('ledgers as l', 'l.id', 'e.ledger_id')
-      .select(['e.id', 'e.ledger_id', 'l.name', 'e.amount', 'e.line_narration', 'e.instrument_no', 'e.payment_mode', ymd('e.instrument_date').as('instrument_date')])
+      .select(['e.id', 'e.ledger_id', 'l.name', 'e.amount', 'e.line_narration', 'e.instrument_no', 'e.payment_mode', ymd('e.instrument_date').as('instrument_date'),
+        'e.fx_currency', 'e.fx_amount', 'e.fx_rate', ymd('e.fx_rate_date').as('fx_rate_date'), 'e.fx_rate_source'])
       .where('e.voucher_id', '=', v.id).orderBy('e.line_no').execute();
     const allocs = entries.length
-      ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', ymd('due_date').as('due_date')])
+      ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', 'fx_amount', ymd('due_date').as('due_date')])
         .where('entry_id', 'in', entries.map((e) => e.id)).orderBy('bill_name').execute()
       : [];
     const costs = entries.length
@@ -581,12 +674,14 @@ export class PostingService {
       if (a.isNegative()) cr = cr.plus(a.neg()); else dr = dr.plus(a);
       const bills: BillOut[] = allocs.filter((x) => x.entry_id === e.id).map((x) => ({
         kind: x.kind, billName: x.bill_name, dueDate: x.due_date, amount: toMoneyString(parseMoney(x.amount).abs()),
+        ...(x.fx_amount ? { fxAmount: toMoneyString(parseMoney(x.fx_amount).abs()) } : {}),
       }));
       const cs: CostOut[] = costs.filter((x) => x.entry_id === e.id).map((x) => ({
         centreId: x.centre_id, centreName: x.name, categoryId: x.category_id, amount: toMoneyString(parseMoney(x.amount).abs()),
       }));
       return {
         ledgerId: e.ledger_id, ledgerName: e.name, ...splitDrCr(e.amount), bills, costs: cs,
+        ...(e.fx_currency ? { fx: { currency: e.fx_currency, ...splitDrCr(e.fx_amount!), rate: e.fx_rate!, rateDate: e.fx_rate_date, rateSource: e.fx_rate_source! } } : {}),
         ...(e.line_narration ? { narration: e.line_narration } : {}),
         ...(e.instrument_no ? { instrumentNo: e.instrument_no } : {}),
         ...(e.instrument_date ? { instrumentDate: e.instrument_date } : {}),

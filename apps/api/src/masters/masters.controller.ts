@@ -28,7 +28,7 @@ const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
   'bank_account_no_last4 as bankAccountNoLast4', 'address', 'credit_limit as creditLimit', 'active', 'is_system as isSystem', 'role', 'party_id as partyId',
-  'cost_centre_applicable as costCentres',
+  'cost_centre_applicable as costCentres', 'currency',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -220,9 +220,10 @@ export class MastersController {
       const opening = f.opening ?? '0.00';
       const billwise = f.billwise ?? false;
       check(group, opening, billwise, f.creditLimit);
+      checkCurrency(group, f.currency ?? null, opening);
       const { id } = await guard(tx.insertInto('ledgers').values({
         org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
-        opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null, cost_centre_applicable: f.costCentres ?? false,
+        opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null, cost_centre_applicable: f.costCentres ?? false, currency: f.currency ?? null,
         gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null, credit_limit: f.creditLimit ?? null,
         party_id: f.partyId ? await this.partyOf(tx, ctx, f.partyId) : null,
       }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
@@ -263,7 +264,12 @@ export class MastersController {
       if (!billwise && (await sql`select 1 from opening_bills where ledger_id = ${id} limit 1`.execute(tx)).rows.length) {
         throw new AppError('LEDGER_HAS_OPENING_BILLS', 'Remove the opening bills before turning off bill-by-bill.', 409, 'billwise');
       }
-      const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise };
+      const currency = f.currency === undefined ? before.currency : f.currency;
+      checkCurrency(group, currency, opening);
+      if (currency !== before.currency && (await sql`select 1 from voucher_entries where ledger_id = ${id} limit 1`.execute(tx)).rows.length) {
+        throw new AppError('CURRENCY_IN_USE', "This ledger has entries, so its currency can't change. Open a new ledger for the other currency.", 409, 'currency');
+      }
+      const set: Record<string, unknown> = { group_id: group.id, opening_amount: opening, billwise, currency };
       if (name !== undefined) set.name = name;
       if (b?.active !== undefined) set.active = b.active;
       if (f.alias !== undefined) set.alias = f.alias;
@@ -330,6 +336,13 @@ const dupLedger = (name: string, code?: string | null) => ({
   ledgers_company_id_code_key: new AppError('DUPLICATE_CODE', `Code ${code} is already used.`, 409, 'code'),
 });
 
+/** Only balances owed or held are kept in another currency, and they are brought in by a journal so each has its rate. */
+function checkCurrency(group: { nature: string }, currency: string | null, opening: string) {
+  if (!currency) return;
+  if (group.nature !== 'asset' && group.nature !== 'liability') throw new AppError('BAD_REQUEST', 'Only an asset or liability ledger can be kept in another currency.', 400, 'currency');
+  if (!parseMoney(opening).isZero()) throw new AppError('FX_OPENING', 'Bring in a foreign opening balance with a journal, so it has its amount and rate.', 400, 'currency');
+}
+
 function check(group: { nature: string; behaves_as: string | null }, opening: string, billwise: boolean, creditLimit?: string | null) {
   if (creditLimit != null && group.behaves_as !== 'sundry_debtor') {
     throw new AppError('CREDIT_LIMIT_NOT_ALLOWED', 'A credit limit is only for sundry debtors.', 400, 'creditLimit');
@@ -359,6 +372,8 @@ function fields(b: any) {
   }
   if (b?.billwise !== undefined && typeof b.billwise !== 'boolean') throw bad('BAD_REQUEST', 'billwise must be true or false.', 'billwise');
   if (b?.costCentres !== undefined && typeof b.costCentres !== 'boolean') throw bad('BAD_REQUEST', 'costCentres must be true or false.', 'costCentres');
+  const currency = b?.currency === undefined ? undefined : b.currency === null || b.currency === '' || b.currency === 'INR' ? null : b.currency;
+  if (currency && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency))) throw bad('BAD_REQUEST', 'Enter a currency code like USD.', 'currency');
   const code = opt(b, 'code', 30);
   const gstinRaw = opt(b, 'gstin', 50);
   const gstin = gstinRaw ? gstinRaw.toUpperCase() : gstinRaw;
@@ -387,6 +402,6 @@ function fields(b: any) {
   return {
     partyId: partyId as string | null | undefined, creditLimit, opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
     address: opt(b, 'address', 500), alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
-    costCentres: b?.costCentres as boolean | undefined,
+    costCentres: b?.costCentres as boolean | undefined, currency,
   };
 }
