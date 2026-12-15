@@ -94,6 +94,11 @@ export interface BillAllocationsTable {
   kind: 'new_ref' | 'agst_ref' | 'advance' | 'on_account'; bill_name: string; bill_date: string;
   due_date: string | null; amount: string;
 }
+export interface CostCategoriesTable { id: Id; org_id: string; company_id: string; name: string; created_at: Ts }
+export interface CostCentresTable {
+  id: Id; org_id: string; company_id: string; category_id: string; parent_id: string | null; name: string; active: Generated<boolean>; created_at: Ts;
+}
+export interface CostAllocationsTable { id: Id; org_id: string; company_id: string; entry_id: string; centre_id: string; seq: number; amount: string }
 export interface VoucherNumberSeqTable {
   org_id: string; company_id: string; voucher_type_id: string; fy: string; next_no: Generated<number>;
 }
@@ -240,6 +245,9 @@ export interface DB {
   vouchers: VouchersTable;
   voucher_entries: VoucherEntriesTable;
   bill_allocations: BillAllocationsTable;
+  cost_categories: CostCategoriesTable;
+  cost_centres: CostCentresTable;
+  cost_allocations: CostAllocationsTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
   document_drafts: DocumentDraftsTable;

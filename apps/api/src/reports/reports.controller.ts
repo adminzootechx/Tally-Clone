@@ -8,6 +8,7 @@ import { withOrgTx } from '../db/tx';
 import { health } from './health.service';
 import * as st from './statements.service';
 import { openBillsOfLedger, outstanding } from './outstanding.service';
+import { costCentreReport } from './cost-centres.service';
 
 const rangeOf = (from: unknown, to: unknown) => {
   const f = isoDate(from, 'from'), t = isoDate(to, 'to');
@@ -19,6 +20,13 @@ const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
 @Controller('companies/:companyId')
 export class ReportsController {
   constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
+
+  @Get('reports/cost-centres') @Requires('report.view')
+  costCentres(@Ctx() ctx: RequestCtx, @Query('categoryId') categoryId?: string, @Query('from') from?: string, @Query('to') to?: string) {
+    if (!categoryId || !UUID.test(categoryId)) throw new AppError('COST_CATEGORY_NOT_FOUND', 'Choose a cost category.', 404, 'categoryId');
+    const [f, t] = rangeOf(from, to);
+    return withOrgTx(this.db, ctx.orgId, (tx) => costCentreReport(tx, ctx.companyId!, categoryId, f, t));
+  }
 
   @Get('reports/outstanding') @Requires('report.view')
   report(@Ctx() ctx: RequestCtx, @Query('side') side?: string, @Query('asOf') asOf?: string) {

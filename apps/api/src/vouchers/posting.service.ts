@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { fyOf, mirrorEntries, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
+import { costSplitGaps, fyOf, mirrorEntries, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import type { RequestCtx } from '../auth/current';
@@ -8,13 +8,15 @@ import { AppError } from '../common/app-error';
 import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { BillIn, BillOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { BillIn, BillOut, CostOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
 import { checkDate, checkTypeRule, inr, mapDbError, niceDate } from './rules';
 import { nextNumber } from './numbering';
 
 type Tx = Transaction<DB>;
 export type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number; voucherCorrection: 'alter' | 'reverse_only' };
 type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string };
+/** A cost allocation as stored: same sign as its entry. */
+type Cost = { centre_id: string; amount: string };
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
 const ymd = (c: string) => sql<string>`to_char(${sql.ref(c)}, 'YYYY-MM-DD')`;
@@ -151,7 +153,7 @@ export class PostingService {
       narration: input.narration ?? null, party_ledger_id: input.partyLedgerId ?? null,
       mode: 'accounting', source: 'ui', idempotency_key: key, created_by_user_id: ctx.userId,
     }).returning('id').executeTakeFirstOrThrow());
-    await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+    await this.insertLines(tx, ctx, id, input.date, p.allocs, lines, p.costs);
     const voucher = await this.render(tx, ctx, await this.row(tx, ctx, id));
     await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'create', after: voucher });
     return { created: true, voucher };
@@ -197,7 +199,7 @@ export class PostingService {
         const had = await this.billRefs(tx, id);
         // Entries are never re-parented (DB trigger): replace them. Bill allocations cascade.
         await tx.deleteFrom('voucher_entries').where('voucher_id', '=', id).execute();
-        await this.insertLines(tx, ctx, id, input.date, p.allocs, lines);
+        await this.insertLines(tx, ctx, id, input.date, p.allocs, lines, p.costs);
         await this.assertBillsCovered(tx, companyId, had);
         const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
         await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: id, action: 'alter', before, after });
@@ -272,7 +274,11 @@ export class PostingService {
         const allocs = await tx.selectFrom('bill_allocations')
           .select(['entry_id', 'kind', 'bill_name', 'amount', ymd('bill_date').as('bill_date'), ymd('due_date').as('due_date')])
           .where('entry_id', 'in', src.map((e) => e.id)).execute();
-        const mirrored = mirrorEntries(src.map((e) => ({ ...e, bills: allocs.filter((a) => a.entry_id === e.id) })));
+        const costs = await tx.selectFrom('cost_allocations').select(['entry_id', 'centre_id', 'amount'])
+          .where('entry_id', 'in', src.map((e) => e.id)).orderBy('seq').execute();
+        const mirrored = mirrorEntries(src.map((e) => ({
+          ...e, bills: allocs.filter((a) => a.entry_id === e.id), costs: costs.filter((x) => x.entry_id === e.id),
+        })));
         const { id: newId } = await this.guardNumber(type.name, fy, num, () => tx.insertInto('vouchers').values({
           org_id: ctx.orgId, company_id: companyId, voucher_type_id: type.id, number: num, fy, date,
           narration: narration ?? `Reversal of ${old.number} dated ${niceDate(old.date)}`, party_ledger_id: old.party_ledger_id,
@@ -281,7 +287,8 @@ export class PostingService {
         // Bills keep their names, dates and kinds so each one nets to zero against the original.
         await this.insertLines(tx, ctx, newId, date,
           mirrored.map((e) => e.bills.map((b) => ({ kind: b.kind, bill_name: b.bill_name, bill_date: b.bill_date, due_date: b.due_date, amount: b.amount }))),
-          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined })));
+          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined })),
+          mirrored.map((e) => (e.costs ?? []).map((x) => ({ centre_id: x.centre_id, amount: x.amount }))));
         await this.assertBillsCovered(tx, companyId, await this.billRefs(tx, newId));
         const voucher = await this.render(tx, ctx, await this.row(tx, ctx, newId));
         await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: newId, action: 'create', after: voucher });
@@ -411,7 +418,7 @@ export class PostingService {
 
     const ids = [...new Set([...lines.map((l) => l.ledgerId), ...(input.partyLedgerId ? [input.partyLedgerId] : [])])];
     const found = await tx.selectFrom('ledgers as l').innerJoin('groups as g', 'g.id', 'l.group_id')
-      .select(['l.id', 'l.name', 'l.billwise', 'l.default_credit_days', 'g.behaves_as'])
+      .select(['l.id', 'l.name', 'l.billwise', 'l.default_credit_days', 'l.cost_centre_applicable', 'g.behaves_as'])
       .where('l.company_id', '=', companyId).where('l.active', '=', true).where('l.id', 'in', ids).execute();
     const byId = new Map(found.map((l) => [l.id, l]));
     lines.forEach((l, i) => {
@@ -424,7 +431,34 @@ export class PostingService {
 
     const allocs: Alloc[][] = [], settled = new Map<string, ReturnType<typeof parseMoney>>();
     for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, input.date, lines[i], i, byId.get(lines[i].ledgerId)!, settled, excludeId));
-    return { type, fy: fyOf(input.date, co.fyStartMonth).label, allocs };
+    const costs = await this.costs(tx, companyId, lines, (id) => byId.get(id)!.cost_centre_applicable);
+    return { type, fy: fyOf(input.date, co.fyStartMonth).label, allocs, costs };
+  }
+
+  /** Checks each line's cost split (Tally's rule: in every category used, it adds up to the line) and signs it like the line. */
+  private async costs(tx: Tx, companyId: string, lines: ParsedLine[], applicable: (ledgerId: string) => boolean): Promise<Cost[][]> {
+    const ids = [...new Set(lines.flatMap((l) => (l.costs ?? []).map((c) => c.centreId)))];
+    const centres = ids.length
+      ? await tx.selectFrom('cost_centres as c').innerJoin('cost_categories as k', 'k.id', 'c.category_id')
+        .select(['c.id', 'c.category_id', 'k.name as category']).where('c.company_id', '=', companyId).where('c.active', '=', true).where('c.id', 'in', ids).execute()
+      : [];
+    const byId = new Map(centres.map((c) => [c.id, c]));
+    return lines.map((l, i) => {
+      const f = `lines[${i}].costs`, cs = l.costs ?? [];
+      if (!cs.length) return [];
+      if (!applicable(l.ledgerId)) throw new AppError('COSTS_NOT_ALLOWED', "This ledger doesn't use cost centres. Turn them on for the ledger first.", 400, f);
+      cs.forEach((c, m) => {
+        if (!byId.has(c.centreId)) throw new AppError('COST_CENTRE_NOT_FOUND', 'Cost centre not found.', 404, `${f}[${m}].centreId`);
+      });
+      const gap = costSplitGaps(l.signed, cs.map((c) => ({ categoryId: byId.get(c.centreId)!.category_id, amount: c.amount })))[0];
+      if (gap) {
+        const name = centres.find((c) => c.category_id === gap.categoryId)!.category;
+        throw new AppError('COST_SPLIT_MISMATCH',
+          `${name} adds up to ${inr(gap.allocated)}, but the line is ${inr(toMoneyString(parseMoney(l.signed).abs()))}.`, 400, f);
+      }
+      const neg = parseMoney(l.signed).isNegative();
+      return cs.map((c) => ({ centre_id: c.centreId, amount: neg ? toMoneyString(parseMoney(c.amount).neg()) : c.amount }));
+    });
   }
 
   private async bills(tx: Tx, companyId: string, date: string, l: ParsedLine, i: number,
@@ -471,7 +505,7 @@ export class PostingService {
     return out;
   }
 
-  private async insertLines(tx: Tx, ctx: RequestCtx, voucherId: string, _date: string, allocs: Alloc[][], lines: ParsedLine[]) {
+  private async insertLines(tx: Tx, ctx: RequestCtx, voucherId: string, _date: string, allocs: Alloc[][], lines: ParsedLine[], costs: Cost[][] = []) {
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
       const { id } = await tx.insertInto('voucher_entries').values({
@@ -485,6 +519,11 @@ export class PostingService {
           kind: a.kind as any, bill_name: a.bill_name, bill_date: a.bill_date, due_date: a.due_date, amount: a.amount,
         }))).execute();
       }
+      if (costs[i]?.length) {
+        await tx.insertInto('cost_allocations').values(costs[i].map((c, k) => ({
+          org_id: ctx.orgId, company_id: ctx.companyId!, entry_id: id, centre_id: c.centre_id, seq: k + 1, amount: c.amount,
+        }))).execute();
+      }
     }
   }
 
@@ -496,6 +535,10 @@ export class PostingService {
       ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', ymd('due_date').as('due_date')])
         .where('entry_id', 'in', entries.map((e) => e.id)).orderBy('bill_name').execute()
       : [];
+    const costs = entries.length
+      ? await tx.selectFrom('cost_allocations as a').innerJoin('cost_centres as c', 'c.id', 'a.centre_id')
+        .select(['a.entry_id', 'a.centre_id', 'c.name', 'c.category_id', 'a.amount']).where('a.entry_id', 'in', entries.map((e) => e.id)).orderBy('a.seq').execute()
+      : [];
     const of = v.reversal_of_id ? await tx.selectFrom('vouchers').select(['id', 'number']).where('id', '=', v.reversal_of_id).executeTakeFirst() : undefined;
     const by = await this.liveReversal(tx, v.id);
     let dr = parseMoney('0'), cr = parseMoney('0');
@@ -505,8 +548,11 @@ export class PostingService {
       const bills: BillOut[] = allocs.filter((x) => x.entry_id === e.id).map((x) => ({
         kind: x.kind, billName: x.bill_name, dueDate: x.due_date, amount: toMoneyString(parseMoney(x.amount).abs()),
       }));
+      const cs: CostOut[] = costs.filter((x) => x.entry_id === e.id).map((x) => ({
+        centreId: x.centre_id, centreName: x.name, categoryId: x.category_id, amount: toMoneyString(parseMoney(x.amount).abs()),
+      }));
       return {
-        ledgerId: e.ledger_id, ledgerName: e.name, ...splitDrCr(e.amount), bills,
+        ledgerId: e.ledger_id, ledgerName: e.name, ...splitDrCr(e.amount), bills, costs: cs,
         ...(e.line_narration ? { narration: e.line_narration } : {}),
         ...(e.instrument_no ? { instrumentNo: e.instrument_no } : {}),
         ...(e.instrument_date ? { instrumentDate: e.instrument_date } : {}),

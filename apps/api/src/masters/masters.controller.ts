@@ -28,6 +28,7 @@ const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
   'default_credit_days as defaultCreditDays', 'gstin', 'party_state_code as partyStateCode',
   'bank_account_no_last4 as bankAccountNoLast4', 'address', 'credit_limit as creditLimit', 'active', 'is_system as isSystem', 'role', 'party_id as partyId',
+  'cost_centre_applicable as costCentres',
 ]);
 
 const balanceOf = async (tx: Transaction<DB>, id: string, asOf = todayIST()) => splitDrCr(toMoneyString(await ledgerBalance(tx, id, asOf)));
@@ -215,7 +216,7 @@ export class MastersController {
       check(group, opening, billwise, f.creditLimit);
       const { id } = await guard(tx.insertInto('ledgers').values({
         org_id: ctx.orgId, company_id: ctx.companyId!, group_id: group.id, name, alias: f.alias ?? null, code: f.code ?? null,
-        opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null,
+        opening_amount: opening, billwise, default_credit_days: f.defaultCreditDays ?? null, cost_centre_applicable: f.costCentres ?? false,
         gstin: f.gstin ?? null, party_state_code: f.partyStateCode ?? null, bank_account_no_last4: f.bankAccountNoLast4 ?? null, address: f.address ?? null, credit_limit: f.creditLimit ?? null,
         party_id: f.partyId ? await this.partyOf(tx, ctx, f.partyId) : null,
       }).returning('id').executeTakeFirstOrThrow(), dupLedger(name, f.code));
@@ -262,6 +263,13 @@ export class MastersController {
       if (f.alias !== undefined) set.alias = f.alias;
       if (f.code !== undefined) set.code = f.code;
       if (f.defaultCreditDays !== undefined) set.default_credit_days = f.defaultCreditDays;
+      if (f.costCentres !== undefined) {
+        if (!f.costCentres && before.costCentres && (await sql`select 1 from cost_allocations a join voucher_entries e on e.id = a.entry_id
+            where e.ledger_id = ${id} limit 1`.execute(tx)).rows.length) {
+          throw new AppError('LEDGER_HAS_COSTS', 'Entries on this ledger are split across cost centres. Keep cost centres on.', 409, 'costCentres');
+        }
+        set.cost_centre_applicable = f.costCentres;
+      }
       if (f.gstin !== undefined) set.gstin = f.gstin;
       if (f.partyStateCode !== undefined) set.party_state_code = f.partyStateCode;
       if (f.bankAccountNoLast4 !== undefined) set.bank_account_no_last4 = f.bankAccountNoLast4;
@@ -344,6 +352,7 @@ function fields(b: any) {
     }
   }
   if (b?.billwise !== undefined && typeof b.billwise !== 'boolean') throw bad('BAD_REQUEST', 'billwise must be true or false.', 'billwise');
+  if (b?.costCentres !== undefined && typeof b.costCentres !== 'boolean') throw bad('BAD_REQUEST', 'costCentres must be true or false.', 'costCentres');
   const code = opt(b, 'code', 30);
   const gstinRaw = opt(b, 'gstin', 50);
   const gstin = gstinRaw ? gstinRaw.toUpperCase() : gstinRaw;
@@ -372,5 +381,6 @@ function fields(b: any) {
   return {
     partyId: partyId as string | null | undefined, creditLimit, opening, billwise: b?.billwise as boolean | undefined, code, gstin, partyStateCode, bankAccountNoLast4: last4,
     address: opt(b, 'address', 500), alias: opt(b, 'alias', 200), defaultCreditDays: days as number | null | undefined,
+    costCentres: b?.costCentres as boolean | undefined,
   };
 }

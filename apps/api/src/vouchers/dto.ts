@@ -4,15 +4,18 @@ import { isoDate, UUID } from '../common/validate';
 
 export type BillKind = 'new_ref' | 'agst_ref' | 'advance' | 'on_account';
 export type BillIn = { kind: BillKind; billName?: string; dueDate?: string; amount: string };
+/** A share of the line for one cost centre; positive, like a bill amount. */
+export type CostIn = { centreId: string; amount: string };
+export type CostOut = CostIn & { centreName: string; categoryId: string };
 export type LineIn = {
   ledgerId: string; dr?: string; cr?: string; narration?: string;
-  instrumentNo?: string; instrumentDate?: string; bills?: BillIn[];
+  instrumentNo?: string; instrumentDate?: string; bills?: BillIn[]; costs?: CostIn[];
 };
 export type VoucherInput = {
   voucherTypeId: string; date: string; number?: string; narration?: string; partyLedgerId?: string; lines: LineIn[];
 };
 export type BillOut = { kind: BillKind; billName: string; dueDate: string | null; amount: string };
-export type LineOut = Omit<LineIn, 'bills' | 'dr' | 'cr'> & { ledgerName: string; dr: string; cr: string; bills: BillOut[] };
+export type LineOut = Omit<LineIn, 'bills' | 'costs' | 'dr' | 'cr'> & { ledgerName: string; dr: string; cr: string; bills: BillOut[]; costs: CostOut[] };
 export type VoucherOut = Omit<VoucherInput, 'lines' | 'number'> & {
   id: string; number: string; fy: string; status: 'active' | 'cancelled'; version: number;
   source: 'ui' | 'api'; warnings: string[]; totals: { dr: string; cr: string }; lines: LineOut[];
@@ -82,8 +85,22 @@ export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] }
         dueDate: x.dueDate == null || x.dueDate === '' ? undefined : isoDate(x.dueDate, `${bf}.dueDate`),
       };
     });
+    if (l.costs !== undefined && !Array.isArray(l.costs)) throw bad('costs must be a list.', `${f}.costs`);
+    if ((l.costs ?? []).length > 100) throw bad('A line can be split across at most 100 cost centres.', `${f}.costs`);
+    const costs = (l.costs ?? []).map((x: any, m: number): CostIn => {
+      const cf = `${f}.costs[${m}]`;
+      if (typeof x?.centreId !== 'string' || !UUID.test(x.centreId)) {
+        throw new AppError('COST_CENTRE_NOT_FOUND', 'Cost centre not found.', 404, `${cf}.centreId`);
+      }
+      const amount = money(() => {
+        const a = parseMoney(x.amount);
+        if (a.lte(0)) throw new MoneyError();
+        return toMoneyString(a);
+      }, `${cf}.amount`);
+      return { centreId: x.centreId, amount };
+    });
     return {
-      ledgerId: l.ledgerId, dr, cr, signed, bills, narration: text(l.narration, `${f}.narration`),
+      ledgerId: l.ledgerId, dr, cr, signed, bills, costs, narration: text(l.narration, `${f}.narration`),
       instrumentNo: text(l.instrumentNo, `${f}.instrumentNo`, 50),
       instrumentDate: l.instrumentDate == null || l.instrumentDate === '' ? undefined : isoDate(l.instrumentDate, `${f}.instrumentDate`),
     };
