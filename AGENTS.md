@@ -1,4 +1,4 @@
-# Bahi: working notes for agents
+# FileIt: working notes for agents
 
 Read `PRODUCT.md` (who and why) and `DESIGN.md` (look) first. The full design is `docs/superpowers/specs/2026-11-25-bahi-erp-design/`.
 

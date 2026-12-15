@@ -44,7 +44,7 @@ export const Empty = ({ text, children }: { text: string; children?: ReactNode }
 
 // ---------- layout ----------
 export function Page({ title, lead, actions, children }: { title: string; lead?: ReactNode; actions?: ReactNode; children: ReactNode }) {
-  useEffect(() => { document.title = `${title} · Bahi`; }, [title]);
+  useEffect(() => { document.title = `${title} · FileIt`; }, [title]);
   return (
     <>
       <div className="head"><div><h1 tabIndex={-1}>{title}</h1>{lead && <p className="lead">{lead}</p>}</div>{actions && <div className="row">{actions}</div>}</div>

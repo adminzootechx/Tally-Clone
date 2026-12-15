@@ -1,4 +1,4 @@
-# Bahi: accounting and ERP design, part 2: modules
+# FileIt: accounting and ERP design, part 2: modules
 
 Each module lists what it does, the rules that matter, and what it connects to. Posting entries are in part 3, section 1. Statutory rates and dates are never written here as fixed values; they come from P5.
 
@@ -53,7 +53,7 @@ Task inbox per user (approvals, mismatches, due returns); in-app, email, SMS, Wh
 - **Bulk import and export** in Excel, CSV and JSON. A company can export everything it owns at any time.
 
 ### P8 Platform console
-Organisation signup and onboarding checklist, plans and limits (companies, users, vouchers, modules), subscription billing (Bahi bills its own customers through T3), trial and suspension (suspended means read-only plus export, never deletion), support access granted by the tenant with expiry and full log, usage and error monitoring, announcement banner, feature flags, white-label (logo, colour tokens, domain) for partners.
+Organisation signup and onboarding checklist, plans and limits (companies, users, vouchers, modules), subscription billing (FileIt bills its own customers through T3), trial and suspension (suspended means read-only plus export, never deletion), support access granted by the tenant with expiry and full log, usage and error monitoring, announcement banner, feature flags, white-label (logo, colour tokens, domain) for partners.
 
 ## 2. Accounting
 
@@ -159,7 +159,7 @@ Groups, categories, variants by attributes, kits, alternate items, barcodes and 
 Warehouse and bin, virtual locations (transit, job worker, customer consignment, quality, scrap), receipts, issues, transfers with in-transit stage, stock journal, conversion and repack, consignment in (held, not owned, zero value), negative stock policy (block by default, warn by choice), scan-first mobile screens, weigh-scale input, forward and reverse lot trace from purchase to customer and back.
 
 ### S3 Valuation and landed cost
-Weighted average (default), FIFO, or actual by lot or serial; by company or by warehouse; landed cost added to layers, including late freight and duty (adjusts what is left, and shows the part already sold as a variance); net realisable value write-down; consumption cost for production; closing stock to reports at any date; frozen at close; source can be Bahi, a factory app or manual.
+Weighted average (default), FIFO, or actual by lot or serial; by company or by warehouse; landed cost added to layers, including late freight and duty (adjusts what is left, and shows the part already sold as a variance); net realisable value write-down; consumption cost for production; closing stock to reports at any date; frozen at close; source can be FileIt, a factory app or manual.
 
 ### S4 Counting, reorder, ageing
 Full and cycle counts by scan with blind entry, recount rule, approval and adjustment; reorder level, minimum, maximum and lead time; slow, non-moving and expiry lists; ABC; stock turnover; movement analysis by party and item.
@@ -185,7 +185,7 @@ Inspection plans by item, supplier or operation; sampling; measured and visual c
 Standard cost per BOM version; actual material, labour, machine and overhead per work order; overhead rates from A7 and actual ledgers; by-product credit; variances (price, usage, rate, efficiency, overhead) as a report; value to S3. No extra ledger posting (part 1, section 10.4).
 
 ### M7 Material accounts
-A second ledger kept in **material, not rupees**: who owes whom how much gold, yarn, steel or chemical. Gross, purity and fine weight; issue, return, loss allowed, loss charged, conversion to rupees at a fixed rate; unfixed purchases (metal received now, rate fixed later) with mark-to-market; customer metal advances and old metal; a party statement showing grams and rupees side by side. For AKOIRAH and Jewelrex the factory app owns it and Bahi displays it.
+A second ledger kept in **material, not rupees**: who owes whom how much gold, yarn, steel or chemical. Gross, purity and fine weight; issue, return, loss allowed, loss charged, conversion to rupees at a fixed rate; unfixed purchases (metal received now, rate fixed later) with mark-to-market; customer metal advances and old metal; a party statement showing grams and rupees side by side. For AKOIRAH and Jewelrex the factory app owns it and FileIt displays it.
 
 ### M8 Plant maintenance
 Machines linked to assets, preventive schedule by time or meter, breakdown calls, spares issue, service vendors, calibration, downtime and cost per machine.

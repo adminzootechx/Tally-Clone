@@ -1,4 +1,4 @@
-# Bahi: accounting and ERP design, part 3: interrelations
+# FileIt: accounting and ERP design, part 3: interrelations
 
 How every part affects every other part: what posts, what must agree, what a change disturbs, and what is announced to the rest.
 
@@ -211,13 +211,13 @@ Run nightly, at close, and on demand on the **Books health** screen. Each is gre
 | 15 | Material accounts: issued = used + returned + allowed loss + balance | Parties |
 | 16 | Every posted document has exactly the vouchers its posting rule requires | Documents |
 | 17 | Every IRN matches a live invoice of the same value | Invoices |
-| 18 | Factory app totals by day = Bahi totals by day, per app | Missing or extra refs |
+| 18 | Factory app totals by day = FileIt totals by day, per app | Missing or extra refs |
 | 19 | Document numbers have no gaps | Series |
 | 20 | Edit Log hash chain is intact | Day |
 
 ## 5. What a change disturbs
 
-| Change | Immediate effect | What Bahi does |
+| Change | Immediate effect | What FileIt does |
 |---|---|---|
 | Item GST class | New documents from that date | Old documents untouched. Open orders re-taxed at invoicing with a notice |
 | Party GSTIN or state | Place of supply on new documents | Posted documents keep their snapshot. Unfiled invoices listed for amendment |
@@ -279,7 +279,7 @@ Receipt → inspection → layer cost → issue → work order → finished lot 
 
 ## 8. Connecting the existing factory apps
 
-| Function | AKOIRAH | Jewelrex | Bahi |
+| Function | AKOIRAH | Jewelrex | FileIt |
 |---|---|---|---|
 | Design, CAD, SKU, hallmark, certificates | Owns | Owns what it uses | Not stored; references only |
 | Job cards and karigar stages | Owns | Owns | Receives job-work charges |

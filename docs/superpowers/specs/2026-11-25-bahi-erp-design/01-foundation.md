@@ -1,4 +1,4 @@
-# Bahi: accounting and ERP design, part 1: foundation
+# FileIt: accounting and ERP design, part 1: foundation
 
 Date: 2026-11-25
 Status: Draft for owner review. Nothing in it is built unless marked "Built".
@@ -9,13 +9,13 @@ Parts: 1 Foundation · 2 Modules (`02-modules.md`) · 3 Interrelations (`03-inte
 
 The owner builds software for several factories and wants one proprietary accounting product underneath all of them. The first version covered accounts only. The owner has now asked for a Tally-class product **with ERP included**, designed in depth, with every connection between parts written down.
 
-So Bahi must work for three kinds of company on the same deployment:
+So FileIt must work for three kinds of company on the same deployment:
 
-| Company | Example | What Bahi does |
+| Company | Example | What FileIt does |
 |---|---|---|
 | Books only | A trader moving off Tally | Full accounting, GST, TDS, banking |
 | Full ERP | A manufacturer with no other software | Accounting, sales, purchase, stock, production, payroll |
-| Connected factory | AKOIRAH, Jewelrex | The factory app runs the floor; Bahi keeps the books and fills whichever gaps the app has |
+| Connected factory | AKOIRAH, Jewelrex | The factory app runs the floor; FileIt keeps the books and fills whichever gaps the app has |
 
 Success means that each number has one owner, every document ends up in the books without re-entry, and anyone can click a Balance Sheet figure down to the gate entry, weighing slip or timesheet that caused it.
 
@@ -23,7 +23,7 @@ Success means that each number has one owner, every document ends up in the book
 
 | Approved on 20 Nov | Now | Why |
 |---|---|---|
-| Bahi owns the ledger only; factory apps own stock | Bahi can also own stock, trade, production and payroll, switched on per company | The owner asked for ERP inclusions |
+| FileIt owns the ledger only; factory apps own stock | FileIt can also own stock, trade, production and payroll, switched on per company | The owner asked for ERP inclusions |
 | Inventory, payroll, multi-currency, job work, e-invoice, interest, POS are non-goals | All are in scope, in later releases | Same |
 | Party details sit on the ledger | A `parties` master, linked to one or more ledgers | A customer can also be a supplier, and needs several addresses, GSTINs and contacts |
 | Company → GSTINs | Company → GSTINs → branches → warehouses | Stock transfers between two GSTINs of one company are taxable and need a place to happen |
@@ -37,11 +37,11 @@ Everything else in the approved spec stands: multi-tenant isolation by Row-Level
 
 | | Approach | Trade-off | Outcome |
 |---|---|---|---|
-| 1 | **One big ERP.** Move every factory function into Bahi and retire the factory apps | One product to sell. But hallmarking, CAD, karigar stages and certificates are specific to jewellery; every new factory would bend the core | Rejected |
-| 2 | **Ledger only.** Keep Bahi as pure accounts; build ERP separately | Smallest. But a company without a factory app gets no stock or production, and it isn't what the owner asked for | Rejected |
-| 3 | **Core plus switchable modules.** One application with generic ERP modules. For each kind of data, every company names one owner: Bahi or a factory app | Needs clear boundaries (section 8). Serves all three kinds of company from one codebase | **Chosen** |
+| 1 | **One big ERP.** Move every factory function into FileIt and retire the factory apps | One product to sell. But hallmarking, CAD, karigar stages and certificates are specific to jewellery; every new factory would bend the core | Rejected |
+| 2 | **Ledger only.** Keep FileIt as pure accounts; build ERP separately | Smallest. But a company without a factory app gets no stock or production, and it isn't what the owner asked for | Rejected |
+| 3 | **Core plus switchable modules.** One application with generic ERP modules. For each kind of data, every company names one owner: FileIt or a factory app | Needs clear boundaries (section 8). Serves all three kinds of company from one codebase | **Chosen** |
 
-**The line between Bahi and a factory app:** if two different factories would use the function the same way, it belongs in Bahi. If it only makes sense in one industry, it belongs in that industry's app. Job work is in Bahi. Hallmark HUID capture is in AKOIRAH.
+**The line between FileIt and a factory app:** if two different factories would use the function the same way, it belongs in FileIt. If it only makes sense in one industry, it belongs in that industry's app. Job work is in FileIt. Hallmark HUID capture is in AKOIRAH.
 
 ## 4. Goals, non-goals, anti-goals
 
@@ -53,8 +53,8 @@ Everything else in the approved spec stands: multi-tenant isolation by Row-Level
 
 ### Non-goals
 - Industry-specific floor functions (CAD, hallmarking, certification, dyeing recipes, and so on): factory apps.
-- A storefront or website builder. Bahi takes orders from one through the API.
-- Filing returns without a human. Bahi prepares and can submit, but a person presses the button.
+- A storefront or website builder. FileIt takes orders from one through the API.
+- Filing returns without a human. FileIt prepares and can submit, but a person presses the button.
 - Importing Tally books (confirmed not needed).
 - Microservices, offline posting, or an on-premise edition.
 
@@ -75,7 +75,7 @@ flowchart TB
     BNK[Banks and payment gateways]
     PPL[Customers, suppliers,<br/>employees, auditors]
   end
-  subgraph Bahi
+  subgraph FileIt
     HUB[P7 Integration hub<br/>API, webhooks, connectors]
     subgraph Operations
       TRD[Trade T1 to T9]
@@ -195,24 +195,24 @@ flowchart LR
 
 ## 8. Who owns what: the ownership switch
 
-Each company sets one owner for each **data domain**: `bahi`, `app:<name>` or `off`. This is the rule that lets Bahi carry ERP without fighting the factory apps.
+Each company sets one owner for each **data domain**: `bahi`, `app:<name>` or `off`. This is the rule that lets FileIt carry ERP without fighting the factory apps.
 
-| Domain | If owned by Bahi | If owned by a factory app | If off |
+| Domain | If owned by FileIt | If owned by a factory app | If off |
 |---|---|---|---|
-| Items | Edited in Bahi; API read-only | App upserts by code; Bahi read-only | Invoices carry ledger lines with HSN |
-| Stock | Movements in Bahi; closing stock computed | App sends closing stock value by date and category, or full movements | Closing stock typed on the Stock-in-Hand ledger, as in Tally without inventory |
-| Sales documents | Quotation to invoice in Bahi | App posts final invoices; order stages stay in the app | Sales vouchers entered by hand |
-| Purchase documents | Requisition to bill in Bahi | App posts bills, or posts GRNs and Bahi takes the bill | Purchase vouchers by hand |
-| Production | Work orders in Bahi | App sends consumption, output and cost summary | Not tracked |
-| Material accounts | Gram ledger in Bahi | App posts balances; Bahi shows them beside rupees | Not shown |
-| Payroll | Run in Bahi | App posts the monthly salary voucher and TDS | Journal by hand |
-| Counter sales | POS in Bahi | App posts daily bills or a day summary | Not used |
+| Items | Edited in FileIt; API read-only | App upserts by code; FileIt read-only | Invoices carry ledger lines with HSN |
+| Stock | Movements in FileIt; closing stock computed | App sends closing stock value by date and category, or full movements | Closing stock typed on the Stock-in-Hand ledger, as in Tally without inventory |
+| Sales documents | Quotation to invoice in FileIt | App posts final invoices; order stages stay in the app | Sales vouchers entered by hand |
+| Purchase documents | Requisition to bill in FileIt | App posts bills, or posts GRNs and FileIt takes the bill | Purchase vouchers by hand |
+| Production | Work orders in FileIt | App sends consumption, output and cost summary | Not tracked |
+| Material accounts | Gram ledger in FileIt | App posts balances; FileIt shows them beside rupees | Not shown |
+| Payroll | Run in FileIt | App posts the monthly salary voucher and TDS | Journal by hand |
+| Counter sales | POS in FileIt | App posts daily bills or a day summary | Not used |
 
-Always owned by Bahi: chart of accounts, vouchers, GST and TDS computation and returns, bank reconciliation, bill settlement, period locks, financial statements.
+Always owned by FileIt: chart of accounts, vouchers, GST and TDS computation and returns, bank reconciliation, bill settlement, period locks, financial statements.
 
 Rules:
 - A write from the wrong owner is refused: `409 DOMAIN_OWNED_ELSEWHERE` "This company's {domain} is managed in {app}."
-- The owner can change only at a period boundary, through a **hand-over**: both sides agree closing figures, Bahi records them as an opening position, and the old owner becomes read-only.
+- The owner can change only at a period boundary, through a **hand-over**: both sides agree closing figures, FileIt records them as an opening position, and the old owner becomes read-only.
 - Modules depending on a domain that is off are hidden, not shown broken.
 
 **Profiles** set the switches in one step when a company is created: *Accounts only*, *Trading*, *Manufacturing*, *Connected factory*. Each can be changed later.
@@ -355,7 +355,7 @@ erDiagram
 | | Computed (chosen) | Perpetual (posting every movement) |
 |---|---|---|
 | Accountants | Familiar; matches Tally and Schedule III lines | Cost-of-goods-sold entries they don't expect |
-| Connected factory | Works: the app sends a value | Needs every movement posted through Bahi |
+| Connected factory | Works: the app sends a value | Needs every movement posted through FileIt |
 | Backdated stock entry | Changes the computed value; locked periods are frozen | Reposts every later entry |
 | Margin per invoice | Available from cost layers | Available from the ledger |
 | Risk | Goods received but not billed inflate profit | Handled in the ledger |
@@ -364,7 +364,7 @@ The risk is covered by **month-end accruals**: A13 finds goods received not bill
 
 ## 11. Access control
 
-"Users include customers too" has two meanings, and both are covered: customers who **buy Bahi** are separate organisations with their own data, and a company's own **customers and suppliers** get portal access limited to their own documents.
+"Users include customers too" has two meanings, and both are covered: customers who **buy FileIt** are separate organisations with their own data, and a company's own **customers and suppliers** get portal access limited to their own documents.
 
 ### 11.1 Four layers
 

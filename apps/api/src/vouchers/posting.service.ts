@@ -513,7 +513,7 @@ export class PostingService {
     const had = await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where('role', '=', role).executeTakeFirst();
     if (had) return had.id;
     if (await tx.selectFrom('ledgers').select('id').where('company_id', '=', companyId).where(sql`lower(name)`, '=', name.toLowerCase()).executeTakeFirst()) {
-      throw new AppError('DUPLICATE_NAME', `Rename your ledger called ${name}: Bahi needs that name for exchange differences.`, 409);
+      throw new AppError('DUPLICATE_NAME', `Rename your ledger called ${name}: FileIt needs that name for exchange differences.`, 409);
     }
     const g = await tx.selectFrom('groups').select('id').where('company_id', '=', companyId).where('is_system', '=', true).where('nature', '=', 'expense')
       .where('parent_id', 'is', null).where('affects_gross_profit', '=', false).executeTakeFirstOrThrow();

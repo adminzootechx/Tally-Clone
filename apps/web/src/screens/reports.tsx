@@ -205,7 +205,7 @@ function Return({ which, reg, setReg, pick }: { which: 'gstr1' | 'gstr3b'; reg: 
           {which === 'gstr3b' && <tfoot><tr><td>Tax due on sales and reverse charge</td><td /><td className="num"><span>{figOr0(x.payable.igst)}</span></td><td className="num"><span>{figOr0(x.payable.cgst)}</span></td><td className="num"><span>{figOr0(x.payable.sgst)}</span></td><td className="num"><span>{figOr0(x.payable.cess)}</span></td></tr></tfoot>}
           </table>{!x.summary.length && <Empty text="No invoices for this GSTIN in this month." />}</div></div>
         {which === 'gstr1' && <p className="muted">{x.documents.issued} documents issued, {x.documents.cancelled} cancelled.</p>}
-        <Msg kind="warn">Before your first filing from Bahi, open this file in the GST Offline Tool to check it. The portal's file format isn't published, so it is matched to what the tool exports.</Msg>
+        <Msg kind="warn">Before your first filing from FileIt, open this file in the GST Offline Tool to check it. The portal's file format isn't published, so it is matched to what the tool exports.</Msg>
       </>}</Load>
     </Page>
   );

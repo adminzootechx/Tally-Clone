@@ -21,7 +21,7 @@ export async function upload<T = any>(path: string, file: File): Promise<T> {
   let r: Response;
   try {
     r = await fetch('/api/v1' + path, { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
-  } catch { throw new ApiError('OFFLINE', "Can't reach Bahi. Check your connection and try again.", 0); }
+  } catch { throw new ApiError('OFFLINE', "Can't reach FileIt. Check your connection and try again.", 0); }
   const j = await r.json().catch(() => null);
   if (!r.ok) throw new ApiError(j?.error?.code ?? 'ERROR', r.status === 413 ? 'Files can be up to 4 MB.' : j?.error?.message ?? 'Something went wrong. Please try again.', r.status, j?.error?.field);
   return j.data as T;
@@ -43,7 +43,7 @@ async function send(method: string, path: string, body?: unknown, headers: Recor
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     });
   } catch {
-    throw new ApiError('OFFLINE', "Can't reach Bahi. Check your connection and try again.", 0);
+    throw new ApiError('OFFLINE', "Can't reach FileIt. Check your connection and try again.", 0);
   }
   if (r.status === 204) return undefined;
   const j = await r.json().catch(() => null);

@@ -1,4 +1,4 @@
-// Fills a local Bahi with a made-up company, through the real API. Run: node apps/api/scripts/seed-demo.mjs
+// Fills a local FileIt with a made-up company, through the real API. Run: node apps/api/scripts/seed-demo.mjs
 // Sign in with the account below. Local development only.
 import { randomUUID } from 'node:crypto';
 const URL_ = process.env.BAHI_URL ?? 'http://localhost:3000';

@@ -1,10 +1,10 @@
-# Bahi against TallyPrime: what is missing
+# FileIt against TallyPrime: what is missing
 
 Checked 27 Nov 2026, branch `feat/invoicing-gaps` (4 commits, not pushed or merged). TallyPrime release used for comparison: 7.2.
 
 ## How far to trust this
 
-- **Bahi side:** from the code (API, shared package, screens), the table list, a comparison of server routes with screen calls, and one live request-size test. Tests, older migrations and the design canvas were not all read. Tests last ran on 26 Nov: 61 shared and 177 API, all passed.
+- **FileIt side:** from the code (API, shared package, screens), the table list, a comparison of server routes with screen calls, and one live request-size test. Tests, older migrations and the design canvas were not all read. Tests last ran on 26 Nov: 61 shared and 177 API, all passed.
 - **Tally side:** from `docs/tallyprime/`, which comes from documentation. TallyPrime was never run. Items tagged [BG] or [3P] there, and anything about exact screens, field order, defaults, validations or rounding, are unverified.
 - **"Missing"** means no support found in tables, API or screens.
 
@@ -14,7 +14,7 @@ Status: **Yes** usable on screen. **Part** some of it works. **API** server only
 
 | Level | Meaning | Effect |
 |---|---|---|
-| A. Same capability | Every accounting, stock, statutory and payroll function, same accounting results, Bahi's own look | Matches `PRODUCT.md` and `DESIGN.md` |
+| A. Same capability | Every accounting, stock, statutory and payroll function, same accounting results, FileIt's own look | Matches `PRODUCT.md` and `DESIGN.md` |
 | B. Same working feel | A, plus Tally's menus, screen flow, F11/F12 switches and keyboard behaviour | Changes the product brief. Needs TallyPrime running beside the build |
 | C. Same product | B, plus Windows desktop, offline, local company files, LAN, TDL add-ons, Tally data files | A different application. The current web, multi-tenant, PostgreSQL design would not carry over for the desktop and offline parts |
 
@@ -49,7 +49,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 ## 3. Feature by feature
 
 ### Company and setup
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Create company, financial year, books start | Yes | |
 | Company address and contacts | Part | No country, website, mailing name; name edit has no screen |
@@ -60,7 +60,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Base currency settings | No | Rupee fixed |
 
 ### Masters
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | 28 predefined groups | Yes | Seeded |
 | User groups | API | Group options (sub-ledger behaviour, net balances, allocation method) missing |
@@ -74,7 +74,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Interest calculation | No | |
 
 ### Vouchers and entry
-| TallyPrime (24 types) | Bahi | Gap |
+| TallyPrime (24 types) | FileIt | Gap |
 |---|---|---|
 | Contra, Payment, Receipt, Journal | Yes | Double entry only; no single-entry mode |
 | Sales, Purchase, Credit and Debit Note | Part | Item and ledger lines; no "as voucher" mode; extra charge ledgers go through lines |
@@ -95,7 +95,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | POS | No | |
 
 ### Invoicing and pricing
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Printed tax invoice | Part | One layout. No logo, ship-to, dispatch details, copy labels, QR, templates |
 | Bill of supply, export invoice, quotation | No | |
@@ -107,7 +107,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | E-mail, WhatsApp, payment link | No | |
 
 ### Inventory
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Stock items | Part | One unit, HSN, GST rate; no edit screen |
 | Stock groups, categories | No | |
@@ -116,14 +116,14 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Batches and expiry | No | |
 | Costing methods (9) | Part | Average and FIFO only |
 | Market valuation methods | No | |
-| Negative stock allowed with warning | No | Bahi always blocks it, which differs from Tally |
+| Negative stock allowed with warning | No | FileIt always blocks it, which differs from Tally |
 | Bill of materials, manufacturing journal | No | |
 | Reorder levels | No | |
 | Job costing | No | |
 | Stock reports | Part | One summary as at a date. No item register, movement, godown, batch, ageing or order reports |
 
 ### GST
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | CGST, SGST, IGST, cess, place of supply | Yes | |
 | Reverse charge | Part | On invoices; no self-invoice or adjustment journals |
@@ -142,14 +142,14 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | E-invoice, e-way bill | No | Needs a GSP or portal API access |
 
 ### TDS, TCS, payroll
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | TDS | Part | Typed rate on purchase bills, with section and payment code. No nature-of-payment master, thresholds, PAN logic, deduction on payments, journals or advances, certificates, challans, returns (138, 140, 143, 144) |
 | TCS | No | |
 | Payroll: employees, pay heads, structures, attendance, pay run, payslips, PF, ESI, PT, NPS, Form 16 | No | None of it |
 
 ### Banking
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Statement import | Part | CSV only; see defect 1. No Excel or PDF |
 | Auto and manual reconciliation, BRS | Part | Exact-amount suggestions and manual match; no tolerance-based potential matches or per-bank import formats |
@@ -160,7 +160,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Payment advice, e-payments, connected banking | No | |
 
 ### Reports
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Balance Sheet, P&L, Trial Balance, Day Book, ledger statement | Yes | One fixed layout each |
 | Bills receivable and payable, ageing | Part | Fixed age bands |
@@ -174,15 +174,15 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Dashboard | Yes | Fixed |
 
 ### Navigation and keyboard
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Gateway of Tally | No | Top navigation and dashboard |
 | Go To (Alt+G), Switch To (Ctrl+G) | Part | Ctrl+K finds pages, ledgers and reports, not vouchers or actions |
 | F4 to F9 | Yes | |
-| Other voucher keys, F2 date, F10, F11, F12, Ctrl+A accept, Esc back, Alt+D, Alt+X, Ctrl+H, Alt+2 and the rest (`09-shortcuts.md`) | No | Bahi has Alt+C, Enter to advance, Ctrl+S or Ctrl+Enter to save |
+| Other voucher keys, F2 date, F10, F11, F12, Ctrl+A accept, Esc back, Alt+D, Alt+X, Ctrl+H, Alt+2 and the rest (`09-shortcuts.md`) | No | FileIt has Alt+C, Enter to advance, Ctrl+S or Ctrl+Enter to save |
 
 ### Data, security, integration
-| TallyPrime | Bahi | Gap |
+| TallyPrime | FileIt | Gap |
 |---|---|---|
 | Users and roles | Part | Six fixed roles; no custom rights per report or voucher, back-date limits or password policy. Add and change role on screen |
 | Edit Log | Part | Records changes; the screen lists the latest 30 with time, record and action, but not who, no before and after view, and no per-voucher history |
@@ -191,7 +191,7 @@ Create, rename, move or delete groups. Delete or deactivate ledgers, and edit no
 | Backup and restore | No | Nothing in the project |
 | Split, repair, migration | No | |
 | Import from Excel, XML, JSON | No | Only bank CSV |
-| XML, JSON, ODBC integration | No | The web API is for Bahi's own screens; no API keys for outside apps |
+| XML, JSON, ODBC integration | No | The web API is for FileIt's own screens; no API keys for outside apps |
 | TDL customisation | No | |
 | Remote access | Part | Web by design, but not hosted |
 | Display and print languages | No | |

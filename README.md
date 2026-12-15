@@ -1,6 +1,6 @@
-# Bahi
+# FileIt
 
-Bahi is a multi-tenant, India-first accounting application (first draft). It keeps a double-entry ledger per company (groups, ledgers, vouchers with gap-free numbering, bill-wise outstanding, an audit/edit log) with row-level security isolating organisations, and serves the core reports (trial balance, P&L, balance sheet, day book, ledger statements) plus dashboard data. GST invoices, purchase bills and notes post through the same ledger; stock is valued by average or FIFO and flows into the statements as closing stock. Stack: NestJS, Kysely, PostgreSQL 16, React.
+FileIt is a multi-tenant, India-first accounting application (first draft). It keeps a double-entry ledger per company (groups, ledgers, vouchers with gap-free numbering, bill-wise outstanding, an audit/edit log) with row-level security isolating organisations, and serves the core reports (trial balance, P&L, balance sheet, day book, ledger statements) plus dashboard data. GST invoices, purchase bills and notes post through the same ledger; stock is valued by average or FIFO and flows into the statements as closing stock. Stack: NestJS, Kysely, PostgreSQL 16, React.
 
 ## Prerequisites
 

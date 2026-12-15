@@ -85,7 +85,7 @@ function Workspace({ me, co, pick, reloadMe }: { me: Me; co: Company; pick: (id:
       <header className={`shell ${menu ? 'open' : ''}`}>
         <div className="shell-in">
           <a className="brand" href="#/">
-            <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#8FCBAE" strokeWidth="1.6" /><path d="M7 13.5l4 4 8-9" fill="none" stroke="#8FCBAE" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>Bahi
+            <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#8FCBAE" strokeWidth="1.6" /><path d="M7 13.5l4 4 8-9" fill="none" stroke="#8FCBAE" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>FileIt
           </a>
           <button className="chip burger" aria-expanded={menu} aria-label={menu ? 'Close menu' : 'Open menu'} onClick={() => setMenu(!menu)}>{menu ? <X size={18} /> : <Menu size={18} />}</button>
           <nav className="nav" aria-label="Primary">{nav.map(([p, t]) => <a key={p} href={'#' + p} aria-current={at(p) ? 'page' : undefined}>{t}</a>)}</nav>

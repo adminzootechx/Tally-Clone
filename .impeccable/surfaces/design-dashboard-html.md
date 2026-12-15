@@ -5,7 +5,7 @@ primary_target: "design/dashboard.html"
 related_targets: []
 ---
 
-Scope: Bahi web app shell + Home dashboard (Operate mode). Audience: accountants (daily entry) and owners (position at a glance), desktop and full mobile entry.
+Scope: FileIt web app shell + Home dashboard (Operate mode). Audience: accountants (daily entry) and owners (position at a glance), desktop and full mobile entry.
 
 ## Direction contract
 

@@ -19,7 +19,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const url = appDatabaseUrl(process.env);
   if (!url) {
     res.writeHead(503, { 'Content-Type': 'application/json' })
-      .end(JSON.stringify({ error: { code: 'NOT_CONFIGURED', message: 'Bahi is not connected to its database yet.' } }));
+      .end(JSON.stringify({ error: { code: 'NOT_CONFIGURED', message: 'FileIt is not connected to its database yet.' } }));
     return;
   }
   process.env.DATABASE_URL = url;

@@ -14,7 +14,7 @@ export function Preview({ liveError, onRetry, onAuthenticated }: { liveError?: s
       <header className={`shell ${menu ? 'open' : ''}`}>
         <div className="shell-in">
           <a className="brand" href="#/" onClick={() => setMenu(false)}>
-            <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#8FCBAE" strokeWidth="1.6" /><path d="M7 13.5l4 4 8-9" fill="none" stroke="#8FCBAE" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>Bahi
+            <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#8FCBAE" strokeWidth="1.6" /><path d="M7 13.5l4 4 8-9" fill="none" stroke="#8FCBAE" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>FileIt
           </a>
           <button className="chip burger" aria-expanded={menu} aria-label={menu ? 'Close menu' : 'Open menu'} onClick={() => setMenu(!menu)}>{menu ? <X size={18} /> : <Menu size={18} />}</button>
           <nav className="nav" aria-label="Primary"><a href="#/" aria-current="page" onClick={() => setMenu(false)}>Home</a></nav>
@@ -106,7 +106,7 @@ function AuthDialog({ mode, onMode, onClose, onAuthenticated }: {
       <Text label="Password" type="password" value={form.password} set={update('password')} error={error?.field === 'password' ? error.message : undefined} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} hint={mode === 'signup' ? 'Use at least 10 characters.' : undefined} />
       <button className="btn pri" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Sign in'}</button>
       <button type="button" className="btn plain" onClick={() => switchMode(mode === 'signup' ? 'login' : 'signup')}>
-        {mode === 'signup' ? 'Already have an account? Sign in' : 'New to Bahi? Create account'}
+        {mode === 'signup' ? 'Already have an account? Sign in' : 'New to FileIt? Create account'}
       </button>
     </form>
   </Dialog>;

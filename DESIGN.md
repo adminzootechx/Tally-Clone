@@ -1,4 +1,4 @@
-# Bahi design system: Auditor's Green Ink
+# FileIt design system: Auditor's Green Ink
 
 Chosen by the owner on 20 Nov 2026. Source boards: `design/canvas/project/`. Light, soft and easy on the eye by request, so it deliberately differs from the darker house style.
 

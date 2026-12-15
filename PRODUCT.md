@@ -47,11 +47,11 @@ Unlike Tally, it is web-based, works on mobile, and is designed to be easy on th
 - Not in phase 1: inventory, payroll, multi-currency.
 - The Edit Log is legally mandatory and cannot be disabled.
 - Money is always exact decimal, never floating point, and books must never be unbalanced.
-- No Tally data import (confirmed): companies start with opening balances entered in Bahi.
+- No Tally data import (confirmed): companies start with opening balances entered in FileIt.
 
 ## Brand Commitments
 
-None yet. **"Bahi"** (from *bahi-khata*, the traditional Indian ledger book) is a **placeholder working name**. The palette and logo are to be set by the design system and can be swapped through tokens.
+The product is called **FileIt** (named on 15 December 2026; before that, the working name was Bahi, which technical identifiers such as `bahi_app` and `@bahi/shared` still use). The palette and logo are to be set by the design system and can be swapped through tokens.
 
 User's binding visual brief:
 - a clear, readable sans-serif with appropriate weights;

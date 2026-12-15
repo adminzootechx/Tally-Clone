@@ -1,8 +1,8 @@
-# Bahi: accounting and ERP design, part 4: delivery
+# FileIt: accounting and ERP design, part 4: delivery
 
 ## 1. Tally parity checklist
 
-| Tally Prime area | Bahi | Release |
+| Tally Prime area | FileIt | Release |
 |---|---|---|
 | Groups, ledgers, voucher types and classes | A1, A2 | R0, R1 |
 | Contra, payment, receipt, journal, sales, purchase, credit and debit note | A2 | R0, R1 |
@@ -144,23 +144,23 @@ In R1, T3 and T7 are the direct forms only: an invoice or bill with ledger lines
 
 ## 7. Decisions made in this design: please check
 
-1. **Bahi holds generic ERP; factory apps keep industry-specific work**, with one owner per data domain (part 1, section 8).
+1. **FileIt holds generic ERP; factory apps keep industry-specific work**, with one owner per data domain (part 1, section 8).
 2. **Closing stock is computed, as in Tally**, not posted on every movement (part 1, section 10.4).
 3. **Weighted average** is the default valuation. FIFO and actual cost are options.
 4. **Order of work:** complete accounting first, then trade and stock, then manufacturing, then payroll and assets.
 5. **Web UI for accounting comes inside R1** (Plan 12), before any ERP module.
 6. **A branch belongs to one GSTIN** and can't be moved.
 7. **The assistant never posts or sends.** It drafts.
-8. **Payroll is in Bahi** but late (R4), because state rules under the labour codes are still arriving.
-9. **Material (gram) accounts** exist in Bahi for companies without a factory app; AKOIRAH and Jewelrex keep theirs.
-10. **Customers means both** Bahi's customers (separate organisations) and a company's own customers (portal users).
+8. **Payroll is in FileIt** but late (R4), because state rules under the labour codes are still arriving.
+9. **Material (gram) accounts** exist in FileIt for companies without a factory app; AKOIRAH and Jewelrex keep theirs.
+10. **Customers means both** FileIt's customers (separate organisations) and a company's own customers (portal users).
 
 ## 8. Questions only the owner can answer
 
 None of these block Plans 2 and 3.
 
 1. Beyond AKOIRAH and Jewelrex, which factories will connect, and what do they make? This decides whether M1 to M6 fit or need a second look.
-2. Will Bahi be sold to the public, or only to your own clients? This decides how much of P8 (plans, billing) R1 needs.
+2. Will FileIt be sold to the public, or only to your own clients? This decides how much of P8 (plans, billing) R1 needs.
 3. Which GSP, bank and WhatsApp providers do you already have contracts with?
 4. Who enters data today in each factory, and in which language?
 5. Is there a date by which the first company must be live?
