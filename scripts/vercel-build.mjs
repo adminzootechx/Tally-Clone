@@ -55,7 +55,9 @@ copy('argon2', api);
 const json = (p, v) => writeFileSync(p, JSON.stringify(v, null, 2));
 json(join(fn, 'package.json'), { type: 'commonjs' });
 json(join(fn, '.vc-config.json'), { runtime: 'nodejs22.x', handler: 'index.js', launcherType: 'Nodejs', shouldAddHelpers: false, supportsResponseStreaming: true, regions: ['bom1'], maxDuration: 60 });
-json(join(out, 'config.json'), { version: 3, routes: [
+json(join(out, 'config.json'), { version: 3,
+  // 02:30 UTC is 8 in the morning in India. Vercel sends CRON_SECRET with it.
+  crons: [{ path: '/api/v1/jobs/bank-mail', schedule: '30 2 * * *' }], routes: [
   { src: '/assets/(.*)', headers: { 'cache-control': 'public, max-age=31536000, immutable' }, continue: true },
   { handle: 'filesystem' },
   { src: '/api/(.*)', dest: '/api' },

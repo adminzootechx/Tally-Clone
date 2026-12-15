@@ -1,6 +1,5 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Post, Query } from '@nestjs/common';
-import { balanceBreak, lineKeys, parseMoney, suggestMatches, toMoneyString } from '@bahi/shared';
-import { createHash } from 'crypto';
+import { parseMoney, suggestMatches, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
@@ -11,6 +10,7 @@ import { withOrgTx } from '../db/tx';
 import { PostingService } from '../vouchers/posting.service';
 import { inr } from '../vouchers/rules';
 import { brs, isReconciled } from './banking.service';
+import { importLines } from './statement-import';
 
 type Tx = Transaction<DB>;
 const notFound = (m = 'Not found.') => new AppError('NOT_FOUND', m, 404);
@@ -93,21 +93,7 @@ export class BankingController {
         balance: l.balance == null || l.balance === '' ? null : toMoneyString(money(l.balance, 'balance')),
       };
     });
-    for (let i = 1; i < lines.length; i++) if (lines[i].date < lines[i - 1].date) throw new AppError('STATEMENT_ORDER', 'Send statement lines oldest first.', 400, 'lines');
-    const at = balanceBreak(lines);
-    if (at >= 0) throw new AppError('STATEMENT_BALANCE', `Line ${at + 1}: the balance doesn't follow from the line before.`, 400, 'lines');
-    const keys = lineKeys(lines).map((k) => createHash('sha256').update(k).digest());
-    return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      const ledger = await this.bank(tx, ctx, ledgerId);
-      const r = await tx.insertInto('bank_statement_lines').values(lines.map((l: typeof lines[0], i: number) => ({
-        org_id: ctx.orgId, company_id: ctx.companyId!, ledger_id: ledger.id, txn_date: l.date, description: l.description || null, ref: l.ref || null,
-        amount: l.amount, balance: l.balance, line_key: keys[i], imported_by: ctx.userId,
-      }))).onConflict((oc) => oc.columns(['ledger_id', 'line_key']).doNothing()).returning('id').execute();
-      if (r.length) {
-        await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'bank', entityId: ledger.id, action: 'create', after: { statementLines: r.length, from: lines[0].date, to: lines[lines.length - 1].date } });
-      }
-      return { added: r.length, skipped: lines.length - r.length };
-    });
+    return withOrgTx(this.db, ctx.orgId, async (tx) => importLines(tx, ctx, ctx.companyId!, (await this.bank(tx, ctx, ledgerId)).id, lines));
   }
 
   /** Each statement line to one or more book entries of the same account that add up to it exactly. */

@@ -23,6 +23,9 @@ import { DashboardModule } from './dashboard/dashboard.module';
 import { ReportsModule } from './reports/reports.module';
 import { VouchersModule } from './vouchers/vouchers.module';
 import { BankingController } from './banking/banking.controller';
+import { MailSource } from './banking/mail-source';
+import { JobsController, StatementMailController } from './banking/statement-mail.controller';
+import { StatementMailService } from './banking/statement-mail.service';
 import { GstController } from './gst/gst.controller';
 import { HealthController } from './health.controller';
 import { InvoicesController } from './invoices/invoices.controller';
@@ -33,8 +36,9 @@ import { StockController } from './stock/stock.controller';
 
 @Module({
   imports: [DatabaseModule, VouchersModule, ReportsModule, DashboardModule],
-  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, PartiesController, BranchesTaxController, CostCentresController, AttachmentsController, FixedAssetsController, FxController, StockController, InvoicesController, ProformaController, GstController, BankingController],
+  controllers: [InventoryController, TradeController, HealthController, AuthController, MembersController, CompaniesController, MastersController, OpeningBillsController, PartiesController, BranchesTaxController, CostCentresController, AttachmentsController, FixedAssetsController, FxController, StockController, InvoicesController, ProformaController, GstController, StatementMailController, JobsController, BankingController],
   providers: [
+    MailSource, StatementMailService,
     InvoicesService,
     TradeService, ProformaService,
     { provide: APP_GUARD, useClass: SessionGuard },
@@ -49,6 +53,6 @@ export function configure(app: INestApplication) {
   // A 5,000-line bank statement is a few megabytes; the framework's default of 100 KB refused a few hundred lines.
   (app as NestExpressApplication).useBodyParser('json', { limit: '5mb' });
   // Attachments arrive as the file itself. 4 MB because Vercel refuses request bodies over 4.5 MB. The type is checked again from the bytes.
-  (app as NestExpressApplication).useBodyParser('raw', { type: ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'], limit: '4mb' });
+  (app as NestExpressApplication).useBodyParser('raw', { type: ['application/pdf', 'text/csv', 'application/octet-stream', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'image/png', 'image/jpeg', 'image/webp'], limit: '4mb' });
   app.setGlobalPrefix('api/v1');
 }

@@ -17,10 +17,11 @@ export async function call<T = any>(method: string, path: string, body?: unknown
   return (await send(method, path, body, headers))?.data as T;
 }
 /** Sends a file as itself (not JSON); the server checks its type from the bytes. */
-export async function upload<T = any>(path: string, file: File): Promise<T> {
+export const upload = <T = any>(path: string, file: File) => sendFile<T>(path, file);
+export async function sendFile<T = any>(path: string, file: File, headers: Record<string, string> = {}): Promise<T> {
   let r: Response;
   try {
-    r = await fetch('/api/v1' + path, { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+    r = await fetch('/api/v1' + path, { method: 'POST', body: file, headers: { ...headers, 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
   } catch { throw new ApiError('OFFLINE', "Can't reach FileIt. Check your connection and try again.", 0); }
   const j = await r.json().catch(() => null);
   if (!r.ok) throw new ApiError(j?.error?.code ?? 'ERROR', r.status === 413 ? 'Files can be up to 4 MB.' : j?.error?.message ?? 'Something went wrong. Please try again.', r.status, j?.error?.field);

@@ -98,6 +98,13 @@ export interface BillAllocationsTable {
   kind: 'new_ref' | 'agst_ref' | 'advance' | 'on_account'; bill_name: string; bill_date: string;
   due_date: string | null; amount: string; fx_amount: string | null;
 }
+export interface BankFeedsTable {
+  id: Id; org_id: string; company_id: string; ledger_id: string; token: string; senders: string[]; file_password: string | null; created_at: Ts;
+}
+export interface BankMailsTable {
+  id: Id; org_id: string; company_id: string; feed_id: string; message_id: string; sender: string; subject: string; received_at: Ts;
+  outcome: 'imported' | 'attention'; detail: string; added: Generated<number>; dismissed_at: Date | null; created_at: Ts;
+}
 export interface ExchangeRatesTable {
   id: Id; seq: Generated<string>; org_id: string; company_id: string; currency: string; rate_date: string; rate: string; source: string;
   created_by_user_id: string; created_at: Ts;
@@ -276,6 +283,8 @@ export interface DB {
   vouchers: VouchersTable;
   voucher_entries: VoucherEntriesTable;
   bill_allocations: BillAllocationsTable;
+  bank_feeds: BankFeedsTable;
+  bank_mails: BankMailsTable;
   exchange_rates: ExchangeRatesTable;
   fx_revaluations: FxRevaluationsTable;
   cost_categories: CostCategoriesTable;

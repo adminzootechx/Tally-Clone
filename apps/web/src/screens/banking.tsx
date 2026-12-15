@@ -3,6 +3,7 @@ import { Check, Upload } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ApiError, call, nice, post, today, useGet } from '../api';
 import { Combo, Dialog, Empty, fig, inr, Load, Msg, Page, Text, Tick, useApp, useLedgerOpts } from '../ui';
+import { FileStatement, StatementMail } from './statement-mail';
 
 const signed = (v: string) => (v.startsWith('-') ? `−${inr(v.slice(1))}` : inr(v));
 
@@ -99,6 +100,7 @@ function Reconcile({ bank, banks }: { bank: { id: string; name: string }; banks:
           </div>
         </>;
       }}</Load>
+      {edit && !(bank as any).currency && <StatementMail key={bank.id} bank={bank} onImported={q.reload} />}
       {imp && <Import bank={bank} onClose={() => setImp(false)} onDone={(r) => { setImp(false); setMsg({ k: 'good', t: `${r.added} line${r.added === 1 ? '' : 's'} imported${r.skipped ? `, ${r.skipped} already there` : ''}.` }); q.reload(); }} />}
     </Page>
   );
@@ -128,6 +130,7 @@ function Import({ bank, onClose, onDone }: { bank: { id: string; name: string };
       <p className="lead" style={{ margin: 0 }}>Download the statement from your bank as CSV. An Excel file can be saved as CSV first. Lines already imported are skipped.</p>
       <div className="field"><label htmlFor="csv">Statement file</label><input id="csv" className="in" style={{ paddingTop: 8 }} type="file" accept=".csv,text/csv,text/plain" onChange={(e) => file(e.target.files?.[0])} /></div>
       {err && <Msg kind="bad">{err}</Msg>}
+      {!rows && <FileStatement bankId={bank.id} onDone={onDone} />}
       {rows && map && <>
         <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
           {FIELDS.map(([k, t]) => <div className="field" key={k}><label htmlFor={'c' + k}>{t}</label>
