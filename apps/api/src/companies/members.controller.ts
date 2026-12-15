@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common';
+import { parseMoney, toMoneyString } from '@bahi/shared';
 import * as argon2 from 'argon2';
 import { Kysely, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
@@ -71,20 +72,40 @@ export class MembersController {
     return withOrgTx(this.db, ctx.orgId, (tx) =>
       tx.selectFrom('memberships as m')
         .innerJoin('users as u', (j) => j.onRef('u.id', '=', 'm.user_id').onRef('u.org_id', '=', 'm.org_id'))
-        .select(['u.id as userId', 'u.name', 'u.email', 'm.role'])
+        .select(['u.id as userId', 'u.name', 'u.email', 'm.role', 'm.post_limit as postLimit', 'm.approve_limit as approveLimit'])
         .where('m.company_id', '=', ctx.companyId!).orderBy('u.name').orderBy('u.email').execute());
   }
 
   @Patch(':userId') @Requires('users.manage')
   async patch(@Ctx() ctx: RequestCtx, @Param('userId') userId: string, @Body() b: any) {
-    const r = role(b);
+    const r = b?.role === undefined ? undefined : role(b);
+    const lim = (k: 'postLimit' | 'approveLimit'): string | null | undefined => {
+      const v = b?.[k];
+      if (v === undefined) return undefined;
+      if (v === null || v === '') return null;
+      if (typeof v !== 'string' || !/^\d{1,16}(\.\d{1,2})?$/.test(v)) throw new AppError('INVALID_AMOUNT', 'Enter a limit like 50000.00, or leave it empty for none.', 400, k);
+      return toMoneyString(parseMoney(v));
+    };
+    const post = lim('postLimit'), approve = lim('approveLimit');
+    if (r === undefined && post === undefined && approve === undefined) throw new AppError('BAD_REQUEST', 'Choose a valid role.', 400, 'role');
+    if (!UUID.test(userId)) throw new AppError('NOT_FOUND', 'Not found.', 404);
     return withOrgTx(this.db, ctx.orgId, async (tx) => {
-      const was = await guardTarget(tx, ctx, userId, r);
-      const res = await tx.updateTable('memberships').set({ role: r })
-        .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).executeTakeFirst();
-      if (!res.numUpdatedRows) throw new AppError('NOT_FOUND', 'Not found.', 404);
-      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'membership', entityId: userId, action: 'alter', before: { userId, role: was }, after: { userId, role: r } });
-      return { userId, role: r };
+      const before = await tx.selectFrom('memberships').select(['role', 'post_limit as postLimit', 'approve_limit as approveLimit'])
+        .where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+      if (!before) throw new AppError('NOT_FOUND', 'Not found.', 404);
+      if (r !== undefined) await guardTarget(tx, ctx, userId, r);
+      else if (before.role === 'owner' && ctx.role !== 'owner') throw new AppError('FORBIDDEN', "You don't have access to do this.", 403);
+      if ((r ?? before.role) === 'owner' && ((post ?? null) !== null || (approve ?? null) !== null)) {
+        throw new AppError('OWNER_UNLIMITED', 'Owners have no posting or approval limit.', 400, post ? 'postLimit' : 'approveLimit');
+      }
+      const set: { role?: typeof before.role; post_limit?: string | null; approve_limit?: string | null } = {};
+      if (r !== undefined) set.role = r;
+      if (post !== undefined) set.post_limit = post;
+      if (approve !== undefined) set.approve_limit = approve;
+      await tx.updateTable('memberships').set(set).where('company_id', '=', ctx.companyId!).where('user_id', '=', userId).execute();
+      const after = { userId, role: r ?? before.role, postLimit: post === undefined ? before.postLimit : post, approveLimit: approve === undefined ? before.approveLimit : approve };
+      await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'membership', entityId: userId, action: 'alter', before: { userId, ...before }, after });
+      return after;
     });
   }
 

@@ -20,6 +20,7 @@ export interface MembershipsTable {
   id: Id; org_id: string; user_id: string; company_id: string;
   role: 'owner' | 'admin' | 'accountant' | 'data_entry' | 'viewer' | 'auditor';
   gst_registration_ids: string[] | null; voucher_type_ids: string[] | null;
+  post_limit: string | null; approve_limit: string | null;
 }
 export interface GstRegistrationsTable {
   id: Id; org_id: string; company_id: string; gstin: string; state_code: string;

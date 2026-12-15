@@ -136,14 +136,15 @@ export class PostingService {
     }
   }
 
-  /** Same posting path for direct entry and an approved draft; caller owns the transaction. */
-  async createIn(tx: Tx, ctx: RequestCtx, body: unknown, key: string) {
+  /** Same posting path for direct entry and an approved draft (direct = false); caller owns the transaction. */
+  async createIn(tx: Tx, ctx: RequestCtx, body: unknown, key: string, direct = true) {
     if (!UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
     const { input, lines } = parseInput(body);
     const companyId = ctx.companyId!;
     const co = await this.lockCompany(tx, ctx);
     const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
     if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+    if (direct) await this.checkPostLimit(tx, ctx, lines);
     const p = await this.prepare(tx, ctx, input, lines, co);
     const number = p.type.numbering === 'auto'
       ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: p.type.id, fy: p.fy, prefix: p.type.prefix })
@@ -186,6 +187,7 @@ export class PostingService {
           throw new AppError('VOUCHER_TYPE_CHANGE', "A voucher's type can't be changed.", 400, 'voucherTypeId');
         }
         checkDate(old.date, co, false);
+        await this.checkPostLimit(tx, ctx, lines);
         const p = await this.prepare(tx, ctx, input, lines, co, id);
         if (p.type.numbering === 'auto' && p.fy !== old.fy) {
           throw new AppError('FY_CHANGE', 'Move this voucher within its financial year, or cancel it and enter a new one.', 400, 'date');
@@ -316,6 +318,25 @@ export class PostingService {
   private async checkNotReversed(tx: Tx, v: VRow) {
     const r = await this.liveReversal(tx, v.id);
     if (r) throw new AppError('VOUCHER_REVERSED', `${v.number} is reversed by ${r.number}. Cancel ${r.number} first.`, 409);
+  }
+
+  /** The debit side of a voucher: what limits are measured against. */
+  static total(lines: { signed: string }[]) {
+    return lines.reduce((s, l) => { const a = parseMoney(l.signed); return a.isNegative() ? s : s.plus(a); }, parseMoney('0'));
+  }
+
+  /** A person's limits in this company; owners have none. */
+  async limits(tx: Tx, ctx: RequestCtx) {
+    const m = await tx.selectFrom('memberships').select(['post_limit', 'approve_limit'])
+      .where('company_id', '=', ctx.companyId!).where('user_id', '=', ctx.userId).executeTakeFirst();
+    return ctx.role === 'owner' || !m ? { post: null, approve: null } : { post: m.post_limit, approve: m.approve_limit };
+  }
+
+  private async checkPostLimit(tx: Tx, ctx: RequestCtx, lines: { signed: string }[]) {
+    const { post } = await this.limits(tx, ctx), total = PostingService.total(lines);
+    if (post != null && total.gt(parseMoney(post))) {
+      throw new AppError('OVER_POST_LIMIT', `You can post up to ${inr(post)}. Save this ${inr(toMoneyString(total))} voucher for approval.`, 403);
+    }
   }
 
   private checkCorrectable(co: Company) {

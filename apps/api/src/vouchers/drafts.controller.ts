@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
+import { formatINR, parseMoney } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { Ctx, Requires, RequestCtx } from '../auth/current';
 import { PERMISSIONS } from '../auth/permissions';
@@ -128,7 +129,12 @@ export class DraftsController {
       this.checkVersion(old.version, match);
       if (old.status !== 'pending') throw new AppError('DRAFT_NOT_PENDING', 'This draft is not waiting for approval.', 409);
       if (old.created_by_user_id === ctx.userId) throw new AppError('SELF_APPROVAL', 'Another person must approve this draft.', 403);
-      const posted = await this.posting.createIn(tx, ctx, old.body, old.idempotency_key);
+      const { approve } = await this.posting.limits(tx, ctx), total = PostingService.total(parseInput(old.body).lines);
+      if (approve != null && total.gt(parseMoney(approve))) {
+        throw new AppError('OVER_APPROVAL_LIMIT',
+          `This draft is ${formatINR(total)}; you can approve up to ${formatINR(approve)}. Ask someone with a higher limit.`, 403);
+      }
+      const posted = await this.posting.createIn(tx, ctx, old.body, old.idempotency_key, false);
       const after = await tx.updateTable('document_drafts').set({ status: 'posted', voucher_id: posted.voucher.id,
         approved_by_user_id: ctx.userId, version: sql`version + 1`, updated_at: sql`now()` })
         .where('id', '=', id).returningAll().executeTakeFirstOrThrow();
