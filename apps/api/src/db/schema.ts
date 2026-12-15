@@ -13,7 +13,7 @@ export interface SessionsTable { id: Id; org_id: string; user_id: string; token_
 export interface CompaniesTable {
   id: Id; org_id: string; name: string; pan: string | null; tan: string | null;
   fy_start_month: Generated<number>; books_from: string | null; locked_until: string | null;
-  credit_limit_mode: Generated<'warn' | 'block'>; state_code: string | null; created_at: Ts;
+  credit_limit_mode: Generated<'warn' | 'block'>; voucher_correction: Generated<'alter' | 'reverse_only'>; state_code: string | null; created_at: Ts;
   address: string | null; phone: string | null; email: string | null; bank_details: string | null; invoice_terms: string | null;
 }
 export interface MembershipsTable {
@@ -82,6 +82,7 @@ export interface VouchersTable {
   place_of_supply: string | null; mode: Generated<'accounting' | 'invoice'>; status: Generated<'active' | 'cancelled'>;
   source: Generated<'ui' | 'api'>; source_app_id: string | null; external_ref: string | null;
   idempotency_key: string | null; created_by_user_id: string | null; created_at: Ts; updated_at: Ts; version: Generated<number>;
+  reversal_of_id: string | null;
 }
 export interface VoucherEntriesTable {
   id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; ledger_id: string;

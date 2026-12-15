@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { fyOf, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
+import { fyOf, mirrorEntries, parseMoney, splitDrCr, toMoneyString } from '@bahi/shared';
 import { Kysely, sql, Transaction } from 'kysely';
 import { recordEdit } from '../audit/edit-log';
 import type { RequestCtx } from '../auth/current';
@@ -9,11 +9,11 @@ import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
 import { BillIn, BillOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
-import { checkDate, checkTypeRule, inr, mapDbError } from './rules';
+import { checkDate, checkTypeRule, inr, mapDbError, niceDate } from './rules';
 import { nextNumber } from './numbering';
 
 type Tx = Transaction<DB>;
-export type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number };
+export type Company = { booksFrom: string | null; lockedUntil: string | null; fyStartMonth: number; voucherCorrection: 'alter' | 'reverse_only' };
 type Alloc = { kind: string; bill_name: string; bill_date: string; due_date: string | null; amount: string };
 
 const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
@@ -29,7 +29,7 @@ export interface Draft {
 
 const VROW = (tx: Tx) => tx.selectFrom('vouchers').select([
   'id', 'voucher_type_id', 'number', 'fy', 'narration', 'party_ledger_id', 'status', 'source', 'version', 'mode',
-  'created_by_user_id', ymd('date').as('date'),
+  'created_by_user_id', 'reversal_of_id', ymd('date').as('date'),
 ]);
 type VRow = Awaited<ReturnType<ReturnType<typeof VROW>['executeTakeFirstOrThrow']>>;
 
@@ -93,12 +93,13 @@ export class PostingService {
    */
   async assertBillsCovered(tx: Tx, companyId: string, refs: { party: string; billName: string }[]) {
     for (const r of new Map(refs.map((x) => [`${x.party}|${x.billName}`, x])).values()) {
-      const { rows: [x] } = await sql<{ settled: number; origin: string; net: string }>`
-        select count(*) filter (where kind = 'agst_ref')::int as settled,
+      const { rows: [x] } = await sql<{ settled: string; origin: string; net: string }>`
+        select coalesce(sum(amount) filter (where kind = 'agst_ref'), 0)::text as settled,
           coalesce(sum(amount) filter (where kind in ('new_ref', 'advance')), 0)::text as origin,
           coalesce(sum(amount) filter (where kind <> 'on_account'), 0)::text as net
         from bill_rows where company_id = ${companyId} and party_ledger_id = ${r.party} and bill_name = ${r.billName}`.execute(tx);
-      if (!x.settled) continue;
+      // Net, not a count: a reversed settlement and its reversal cancel out.
+      if (parseMoney(x.settled).isZero()) continue;
       const origin = parseMoney(x.origin), net = parseMoney(x.net);
       // What is left must be on the origin's side and no bigger than it: settlements only ever reduce a bill.
       if (origin.isZero() || (!net.isZero() && net.isNegative() !== origin.isNegative()) || net.abs().gt(origin.abs())) {
@@ -170,7 +171,9 @@ export class PostingService {
         const old = await VROW(tx).where('id', '=', id).where('company_id', '=', companyId).forUpdate().executeTakeFirst();
         if (!old) throw notFound();
         if (!perms.includes('voucher.alter_any') && old.created_by_user_id !== ctx.userId) throw this.forbidden();
+        this.checkCorrectable(co);
         this.checkEditable(old);
+        await this.checkNotReversed(tx, old);
         await this.checkNotReconciled(tx, id);
         const approved = await tx.selectFrom('document_drafts').select('id')
           .where('company_id', '=', companyId).where('voucher_id', '=', id).where('status', '=', 'posted').executeTakeFirst();
@@ -215,7 +218,9 @@ export class PostingService {
   async cancelIn(tx: Tx, ctx: RequestCtx, co: Company, id: string, replacing = false) {
     const old = await VROW(tx).where('id', '=', id).where('company_id', '=', ctx.companyId!).forUpdate().executeTakeFirst();
     if (!old) throw notFound();
+    this.checkCorrectable(co);
     this.checkEditable(old);
+    await this.checkNotReversed(tx, old);
     await this.checkNotReconciled(tx, id);
     checkDate(old.date, co, false);
     const before = await this.render(tx, ctx, old);
@@ -227,6 +232,89 @@ export class PostingService {
     const after = await this.render(tx, ctx, await this.row(tx, ctx, id));
     await recordEdit(tx, ctx, { companyId: ctx.companyId!, entity: 'voucher', entityId: id, action: 'cancel', before, after });
     return after;
+  }
+
+  // ---------- reverse ----------
+  /**
+   * Corrects a posted voucher without touching it: posts a voucher of the same type, dated in an open period, with every
+   * entry and bill allocation flipped. Works when the original's period is locked, and under either correction policy.
+   */
+  async reverse(ctx: RequestCtx, id: string, body: any, key: string | undefined) {
+    if (!key || !UUID.test(key)) throw new AppError('IDEMPOTENCY_KEY_REQUIRED', 'Missing Idempotency-Key header.', 400);
+    if (!UUID.test(id)) throw notFound();
+    const date = isoDate(body?.date, 'date');
+    const narration = body?.narration == null || body.narration === '' ? undefined : String(body.narration);
+    if (narration && narration.length > 1000) throw new AppError('BAD_REQUEST', 'narration must be text up to 1000 characters.', 400, 'narration');
+    const number = typeof body?.number === 'string' && body.number.trim() ? body.number.trim().slice(0, 50) : undefined;
+    const companyId = ctx.companyId!;
+    try {
+      return await withOrgTx(this.db, ctx.orgId, async (tx) => {
+        const co = await this.lockCompany(tx, ctx);
+        const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirst();
+        if (seen) return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+        const old = await VROW(tx).where('id', '=', id).where('company_id', '=', companyId).forUpdate().executeTakeFirst();
+        if (!old) throw notFound();
+        if (old.status === 'cancelled') throw new AppError('VOUCHER_CANCELLED', "This voucher is cancelled and can't be changed.", 409);
+        if (old.mode === 'invoice') throw new AppError('INVOICE_USE_NOTE', 'Correct an invoice with a credit note or debit note.', 409);
+        if (old.reversal_of_id) throw new AppError('REVERSAL_OF_REVERSAL', 'This voucher is itself a reversal. Enter a fresh voucher instead.', 409);
+        const done = await this.liveReversal(tx, old.id);
+        if (done) throw new AppError('ALREADY_REVERSED', `${old.number} is already reversed by ${done.number}.`, 409);
+        if (date < old.date) throw new AppError('REVERSAL_BEFORE_ORIGINAL', `Date a reversal on or after ${niceDate(old.date)}.`, 400, 'date');
+        checkDate(date, co);
+        const type = await tx.selectFrom('voucher_types').select(['id', 'name', 'prefix', 'numbering'])
+          .where('id', '=', old.voucher_type_id).where('company_id', '=', companyId).executeTakeFirstOrThrow();
+        const fy = fyOf(date, co.fyStartMonth).label;
+        const num = type.numbering === 'auto'
+          ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: type.id, fy, prefix: type.prefix })
+          : this.manualNumber({ number } as VoucherInput);
+        const src = await tx.selectFrom('voucher_entries').select(['id', 'ledger_id as ledgerId', 'amount', 'line_narration as narration'])
+          .where('voucher_id', '=', old.id).orderBy('line_no').execute();
+        const allocs = await tx.selectFrom('bill_allocations')
+          .select(['entry_id', 'kind', 'bill_name', 'amount', ymd('bill_date').as('bill_date'), ymd('due_date').as('due_date')])
+          .where('entry_id', 'in', src.map((e) => e.id)).execute();
+        const mirrored = mirrorEntries(src.map((e) => ({ ...e, bills: allocs.filter((a) => a.entry_id === e.id) })));
+        const { id: newId } = await this.guardNumber(type.name, fy, num, () => tx.insertInto('vouchers').values({
+          org_id: ctx.orgId, company_id: companyId, voucher_type_id: type.id, number: num, fy, date,
+          narration: narration ?? `Reversal of ${old.number} dated ${niceDate(old.date)}`, party_ledger_id: old.party_ledger_id,
+          mode: 'accounting', source: 'ui', idempotency_key: key, created_by_user_id: ctx.userId, reversal_of_id: old.id,
+        }).returning('id').executeTakeFirstOrThrow());
+        // Bills keep their names, dates and kinds so each one nets to zero against the original.
+        await this.insertLines(tx, ctx, newId, date,
+          mirrored.map((e) => e.bills.map((b) => ({ kind: b.kind, bill_name: b.bill_name, bill_date: b.bill_date, due_date: b.due_date, amount: b.amount }))),
+          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined })));
+        await this.assertBillsCovered(tx, companyId, await this.billRefs(tx, newId));
+        const voucher = await this.render(tx, ctx, await this.row(tx, ctx, newId));
+        await recordEdit(tx, ctx, { companyId, entity: 'voucher', entityId: newId, action: 'create', after: voucher });
+        return { created: true, voucher };
+      });
+    } catch (e: any) {
+      if (e?.code === '23505' && String(e.constraint).includes('idempotency_key')) {
+        return withOrgTx(this.db, ctx.orgId, async (tx) => {
+          const seen = await tx.selectFrom('vouchers').select('id').where('company_id', '=', companyId).where('idempotency_key', '=', key).executeTakeFirstOrThrow();
+          return { created: false, voucher: await this.render(tx, ctx, await this.row(tx, ctx, seen.id)) };
+        });
+      }
+      if (e?.code === '23505' && String(e.constraint).includes('one_live_reversal')) {
+        throw new AppError('ALREADY_REVERSED', 'This voucher is already reversed.', 409);
+      }
+      return mapDbError(e);
+    }
+  }
+
+  private liveReversal(tx: Tx, id: string) {
+    return tx.selectFrom('vouchers').select(['id', 'number']).where('reversal_of_id', '=', id).where('status', '=', 'active').executeTakeFirst();
+  }
+
+  /** A reversed voucher stays as posted; undo the reversal first. */
+  private async checkNotReversed(tx: Tx, v: VRow) {
+    const r = await this.liveReversal(tx, v.id);
+    if (r) throw new AppError('VOUCHER_REVERSED', `${v.number} is reversed by ${r.number}. Cancel ${r.number} first.`, 409);
+  }
+
+  private checkCorrectable(co: Company) {
+    if (co.voucherCorrection === 'reverse_only') {
+      throw new AppError('CORRECT_BY_REVERSAL', 'This company corrects posted entries by reversal, or by a credit or debit note.', 409);
+    }
   }
 
   // ---------- read ----------
@@ -302,7 +390,7 @@ export class PostingService {
   /** Locks the company row (serialises posting) and returns its date rules. */
   async lockCompany(tx: Tx, ctx: RequestCtx): Promise<Company> {
     const c = await tx.selectFrom('companies')
-      .select([ymd('books_from').as('booksFrom'), ymd('locked_until').as('lockedUntil'), 'fy_start_month as fyStartMonth'])
+      .select([ymd('books_from').as('booksFrom'), ymd('locked_until').as('lockedUntil'), 'fy_start_month as fyStartMonth', 'voucher_correction as voucherCorrection'])
       .where('id', '=', ctx.companyId!).forNoKeyUpdate().executeTakeFirstOrThrow();
     return c;
   }
@@ -408,6 +496,8 @@ export class PostingService {
       ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', ymd('due_date').as('due_date')])
         .where('entry_id', 'in', entries.map((e) => e.id)).orderBy('bill_name').execute()
       : [];
+    const of = v.reversal_of_id ? await tx.selectFrom('vouchers').select(['id', 'number']).where('id', '=', v.reversal_of_id).executeTakeFirst() : undefined;
+    const by = await this.liveReversal(tx, v.id);
     let dr = parseMoney('0'), cr = parseMoney('0');
     const lines = entries.map((e): LineOut => {
       const a = parseMoney(e.amount);
@@ -426,6 +516,7 @@ export class PostingService {
       id: v.id, voucherTypeId: v.voucher_type_id, number: v.number, fy: v.fy, date: v.date,
       ...(v.narration ? { narration: v.narration } : {}), ...(v.party_ledger_id ? { partyLedgerId: v.party_ledger_id } : {}),
       status: v.status, version: v.version, source: v.source, warnings: [], lines,
+      ...(of ? { reversalOf: of } : {}), ...(by ? { reversedBy: by } : {}),
       totals: { dr: toMoneyString(dr), cr: toMoneyString(cr) },
     };
   }

@@ -16,6 +16,7 @@ export type LineOut = Omit<LineIn, 'bills' | 'dr' | 'cr'> & { ledgerName: string
 export type VoucherOut = Omit<VoucherInput, 'lines' | 'number'> & {
   id: string; number: string; fy: string; status: 'active' | 'cancelled'; version: number;
   source: 'ui' | 'api'; warnings: string[]; totals: { dr: string; cr: string }; lines: LineOut[];
+  reversalOf?: { id: string; number: string }; reversedBy?: { id: string; number: string };
 };
 
 /** A line after validation: signed Decimal-string amount (Dr +, Cr -). */

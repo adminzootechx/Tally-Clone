@@ -25,6 +25,14 @@ export class VouchersController {
     return this.svc.cancel(ctx, id);
   }
 
+  @Post(':id/reverse') @Requires('voucher.reverse')
+  async reverse(@Ctx() ctx: RequestCtx, @Param('id') id: string, @Body() b: unknown, @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: { status(n: number): void }) {
+    const r = await this.svc.reverse(ctx, id, b, key);
+    res.status(r.created ? 201 : 200);
+    return r.voucher;
+  }
+
   @Get()
   list(@Ctx() ctx: RequestCtx, @Query() q: Record<string, string | undefined>) {
     return this.svc.list(ctx, q);

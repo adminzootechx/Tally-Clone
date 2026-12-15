@@ -91,7 +91,7 @@ export function VoucherEntry({ base: kind, id, edit }: { base: string; id?: stri
   if (id) {
     return <Load q={old}>{(v) => (edit && editable && type && v.status === 'active' && v.source === 'ui'
       ? <Entry key={id} kind={type.baseType} typeId={type.id} was={v} onSaved={() => { reloadMasters(); go('/vouchers/' + id); }} />
-      : <Show v={v} typeName={type?.name ?? 'Voucher'} canEdit={editable && v.source === 'ui'} canCancel={can('voucher.cancel')} onGone={() => { reloadMasters(); old.reload(); }} />)}</Load>;
+      : <Show v={v} typeName={type?.name ?? 'Voucher'} canEdit={editable && v.source === 'ui'} canCancel={can('voucher.cancel')} canReverse={can('voucher.reverse')} onGone={() => { reloadMasters(); old.reload(); }} />)}</Load>;
   }
   if (!type || !NAMES[kind]) return <Msg kind="bad">Choose a voucher type.</Msg>;
   return <Entry key={kind} kind={kind} typeId={type.id} onSaved={(v) => { reloadMasters(); go('/vouchers/' + v.id); }} />;
@@ -242,17 +242,36 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   );
 }
 
-function Show({ v, typeName, canEdit, canCancel, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; onGone: () => void }) {
-  const { base } = useApp();
+function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; canReverse: boolean; onGone: () => void }) {
+  const { base, company } = useApp();
+  // A reversed voucher stays as posted; under reverse-only, nothing posted is altered or cancelled.
+  const live = v.status === 'active' && !v.reversedBy, fixable = live && company.voucherCorrection !== 'reverse_only';
   return (
-    <Page title={`${typeName} ${v.number}`} lead={<>{nice(v.date)}{v.status === 'cancelled' && <span className="stamp">VOID</span>}</>}
-      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && v.status === 'active' && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canCancel && v.status === 'active' && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
+    <Page title={`${typeName} ${v.number}`} lead={<>{nice(v.date)}{v.status === 'cancelled' && <span className="stamp">VOID</span>}{v.reversedBy && <span className="stamp">REVERSED</span>}</>}
+      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && fixable && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canReverse && live && !v.reversalOf && <ReverseButton v={v} />}{canCancel && fixable && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
+      {v.reversedBy && <Msg kind="good">Reversed by <a href={'#/vouchers/' + v.reversedBy.id}>{v.reversedBy.number}</a>. Both stay in the books and net to zero.</Msg>}
+      {v.reversalOf && <Msg kind="good">This reverses <a href={'#/vouchers/' + v.reversalOf.id}>{v.reversalOf.number}</a>.</Msg>}
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
         <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.instrumentNo && <div className="muted">Ref {l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>
   );
+}
+
+/** Posts a mirror voucher on the chosen date; the original is left as it is. */
+function ReverseButton({ v }: { v: any }) {
+  const { base, go, company } = useApp();
+  const [open, setOpen] = useState(false), [date, setDate] = useState(() => (today() < v.date ? v.date : today())), [err, setErr] = useState('');
+  const key = useRef(crypto.randomUUID());
+  const lockedNote = company.lockedUntil && v.date <= company.lockedUntil ? ' Its period is locked, so date the reversal after ' + nice(company.lockedUntil) + '.' : '';
+  const run = async () => {
+    try { const r = await post<any>(`${base}/vouchers/${v.id}/reverse`, { date }, key.current); go('/vouchers/' + r.id); }
+    catch (e) { setErr((e as Error).message); key.current = crypto.randomUUID(); }
+  };
+  if (!open) return <button className="btn" onClick={() => { setErr(''); setOpen(true); }}>Reverse</button>;
+  return <>{err && <Msg kind="bad">{err}</Msg>}<Text label={`Reverse ${v.number} on`} type="date" value={date} set={setDate} hint={`Posts the same entries with Debit and Credit swapped.${lockedNote}`} />
+    <button className="btn" onClick={() => setOpen(false)}>Keep it</button><button className="btn pri" disabled={!date} onClick={run}>Post reversal</button></>;
 }
 
 /** Two presses, in place, instead of a browser prompt. */
