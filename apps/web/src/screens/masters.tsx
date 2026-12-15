@@ -15,7 +15,7 @@ export function Ledgers() {
   const usedGroups = useMemo(() => groups.filter((g) => ledgers.some((l) => l.groupId === g.id)), [groups, ledgers]);
   const rows = ledgers.filter((l) => l.active && (!q || l.name.toLowerCase().includes(q.toLowerCase())) && (!gid || l.groupId === gid));
   return (
-    <Page title="Ledgers" actions={<><a className="btn" href="#/cost-centres">Cost centres</a>{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New ledger</button>}</>}>
+    <Page title="Ledgers" actions={<><a className="btn" href="#/cost-centres">Cost centres</a><a className="btn" href="#/fixed-assets">Fixed assets</a>{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New ledger</button>}</>}>
       <div className="grid" style={{ maxWidth: 640 }}><Text label="Search" type="search" value={q} set={setQ} /><Select label="Group" value={gid} set={setGid} options={[['', 'All groups'], ...usedGroups.map((g): [string, string] => [g.id, g.name])]} /></div>
       <div className="tw">{rows.length ? <table><thead><tr><th>Ledger</th><th className="opt">Group</th><th className="opt">GSTIN</th><th className="num">Balance today</th></tr></thead>
         <tbody>{rows.map((l) => <tr key={l.id} className="go" onClick={() => go('/ledgers/' + l.id)}><td><a href={'#/ledgers/' + l.id} onClick={(e) => e.stopPropagation()}>{l.name}</a></td><td className="opt">{groupOf(l)?.name}</td><td className="opt">{l.gstin}</td><td className="num">{drcr(l.balance)}</td></tr>)}</tbody></table> : <Empty text="No ledger matches." />}</div>

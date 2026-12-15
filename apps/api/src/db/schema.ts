@@ -111,6 +111,16 @@ export interface RecurringVouchersTable {
   start_date: string; end_date: string | null; next_date: string | null; body: unknown; active: Generated<boolean>;
   last_voucher_id: string | null; created_by_user_id: string; created_at: Ts; version: Generated<number>;
 }
+export interface FixedAssetsTable {
+  id: Id; org_id: string; company_id: string; name: string; tag: string | null; asset_ledger_id: string; depreciation_ledger_id: string;
+  purchase_date: string; cost: string; salvage: Generated<string>; method: 'slm' | 'wdv'; life_months: number | null; rate_pct: string | null;
+  location: string | null; custodian: string | null; status: Generated<'active' | 'disposed'>; disposed_on: string | null;
+  depreciated_to: string | null; created_at: Ts;
+}
+export interface DepreciationRunsTable { id: Id; org_id: string; company_id: string; up_to: string; voucher_id: string }
+export interface DepreciationLinesTable {
+  id: Id; org_id: string; company_id: string; run_id: string; asset_id: string; from_date: string; to_date: string; amount: string;
+}
 export interface VoucherNumberSeqTable {
   org_id: string; company_id: string; voucher_type_id: string; fy: string; next_no: Generated<number>;
 }
@@ -263,6 +273,9 @@ export interface DB {
   attachment_blobs: AttachmentBlobsTable;
   attachments: AttachmentsTable;
   recurring_vouchers: RecurringVouchersTable;
+  fixed_assets: FixedAssetsTable;
+  depreciation_runs: DepreciationRunsTable;
+  depreciation_lines: DepreciationLinesTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
   document_drafts: DocumentDraftsTable;

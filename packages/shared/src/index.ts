@@ -12,3 +12,4 @@ export * from './reversal';
 export * from './costs';
 export * from './cashflow';
 export * from './recurring';
+export * from './depreciation';

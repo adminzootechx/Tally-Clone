@@ -40,6 +40,8 @@ export class PostingService {
   /** Higher modules register checks that run inside the cancel transaction, after the status changes. */
   /** `replacing` is true when a corrected document is about to be posted in the same transaction. */
   readonly onCancel: ((tx: Tx, ctx: RequestCtx, voucherId: string, replacing: boolean) => Promise<void>)[] = [];
+  /** Higher modules may refuse a reversal of a voucher they own (it must be cancelled through them instead). */
+  readonly onReverse: ((tx: Tx, voucherId: string) => Promise<void>)[] = [];
 
   constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
 
@@ -260,6 +262,7 @@ export class PostingService {
         if (!old) throw notFound();
         if (old.status === 'cancelled') throw new AppError('VOUCHER_CANCELLED', "This voucher is cancelled and can't be changed.", 409);
         if (old.mode === 'invoice') throw new AppError('INVOICE_USE_NOTE', 'Correct an invoice with a credit note or debit note.', 409);
+        for (const check of this.onReverse) await check(tx, old.id);
         if (old.reversal_of_id) throw new AppError('REVERSAL_OF_REVERSAL', 'This voucher is itself a reversal. Enter a fresh voucher instead.', 409);
         const done = await this.liveReversal(tx, old.id);
         if (done) throw new AppError('ALREADY_REVERSED', `${old.number} is already reversed by ${done.number}.`, 409);
