@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { call, Company, Group, Item, Ledger, Me, Reg, setToken, signedIn, useGet, VType } from './api';
 import { Preview } from './screens/preview';
 import { Banking } from './screens/banking';
+import { CostCentresPage } from './screens/costs';
 import { Home } from './screens/home';
 import { Invoice, InvoiceList, Proforma, ProformaList } from './screens/invoice';
 import { Items, Ledgers, Statement, StockJournal } from './screens/masters';
@@ -126,6 +127,7 @@ function Screen({ hash, onCompany }: { hash: string; onCompany: (id: string) => 
     return b && b !== 'notes' ? <Invoice key={b} kind={kinds[0]} id={b} /> : <InvoiceList kind={b ? kinds[1] : kinds[0]} side={a} />;
   }
   if (a === 'ledgers') return b ? <Statement key={b} id={b} /> : <Ledgers />;
+  if (a === 'cost-centres') return <CostCentresPage />;
   if (a === 'stock' && b === 'controls') return <Inventory />;
   if (a === 'stock') return b === 'journal' ? <StockJournal /> : <Items />;
   if (a === 'banking') return <Banking key={b} id={b || undefined} />;
@@ -142,7 +144,7 @@ function Find({ onClose, nav }: { onClose: () => void; nav: [string, string, str
   return (
     <App.Consumer>{(x) => {
       const opts = [...nav.map(([p, t]) => ({ id: p, label: t, note: 'Page' })), { id: '/sales/proforma', label: 'Proforma invoices', note: 'Page' }, ...x.ledgers.map((l) => ({ id: '/ledgers/' + l.id, label: l.name, note: 'Ledger' })),
-        ...['Trial Balance:trial-balance', 'Profit and Loss:profit-loss', 'Balance Sheet:balance-sheet', 'Day Book:day-book', 'Money to collect:receivable', 'Money to pay:payable', 'GST:gst', 'Books health:health'].map((s) => ({ id: '/reports/' + s.split(':')[1], label: s.split(':')[0], note: 'Report' }))];
+        ...['Trial Balance:trial-balance', 'Profit and Loss:profit-loss', 'Balance Sheet:balance-sheet', 'Day Book:day-book', 'Money to collect:receivable', 'Money to pay:payable', 'Cost centres:cost-centres', 'GST:gst', 'Books health:health'].map((s) => ({ id: '/reports/' + s.split(':')[1], label: s.split(':')[0], note: 'Report' }))];
       return <Dialog title="Find" onClose={onClose}><Combo label="Find a page, ledger or report" value="" options={opts} onPick={(id) => { onClose(); go(id); }} autoFocus /></Dialog>;
     }}</App.Consumer>
   );

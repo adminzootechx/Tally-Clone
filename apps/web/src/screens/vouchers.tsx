@@ -1,7 +1,7 @@
-import { formatINR, parseMoney, toMoneyString } from '@bahi/shared';
+import { costSplitGaps, formatINR, parseMoney, toMoneyString } from '@bahi/shared';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, call, get, nice, post, today, useGet, usePages } from '../api';
+import { ApiError, call, CostCentres, get, nice, post, today, useGet, usePages } from '../api';
 import { Combo, Empty, entryKeys, fig, inr, Load, More, Msg, Page, Text, useApp, useLedgerOpts } from '../ui';
 import { VoucherTable } from './home';
 import { NewLedger } from './masters';
@@ -62,10 +62,36 @@ export function VoucherDrafts({ id, edit }: { id?: string; edit?: boolean }) {
 
 /** One bill reference of a line. A blank amount takes whatever the line has left. */
 interface Alloc { kind: 'agst_ref' | 'new_ref' | 'advance' | 'on_account'; billName: string; amount: string; dueDate?: string | null }
-interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; chequeNo: string; chequeDate: string; narration: string }
-const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], chequeNo: '', chequeDate: '', narration: '' });
+/** One share of a line for a cost centre. */
+interface Cost { centreId: string; amount: string }
+interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; costs: Cost[]; chequeNo: string; chequeDate: string; narration: string }
+const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], costs: [], chequeNo: '', chequeDate: '', narration: '' });
 const dec = (s: string) => { try { return parseMoney(s || '0'); } catch { return null; } };
 const pendingOf = (b: any): string => (Number(b.pending.dr) ? b.pending.dr : b.pending.cr);
+
+/**
+ * How a line's cost split stands, per category, using the same rule the server posts by. null while an amount can't be read.
+ * `short` names the first category that doesn't add up to the line.
+ */
+function costCheck(l: Line, cc: CostCentres | undefined) {
+  const total = dec(l.dr || l.cr), rows = l.costs.filter((c) => c.centreId || c.amount);
+  if (!rows.length) return { ok: true, text: '' };
+  if (!total || !cc || rows.some((c) => !c.centreId || !dec(c.amount)?.gt(0))) return { ok: false, text: 'Choose a centre and an amount for each share' };
+  const cat = (id: string) => cc.centres.find((c) => c.id === id)!.categoryId;
+  const gap = costSplitGaps(toMoneyString(total), rows.map((c) => ({ categoryId: cat(c.centreId), amount: toMoneyString(dec(c.amount)!) })))[0];
+  if (gap) return { ok: false, text: `${cc.categories.find((k) => k.id === gap.categoryId)?.name}: ${formatINR(gap.allocated)} of ${formatINR(total)} split` };
+  return { ok: true, text: 'Split in full' };
+}
+/** Centres to choose from, by category, nested ones indented. */
+function centreOptions(cc: CostCentres) {
+  return cc.categories.map((k) => {
+    const out: { id: string; label: string }[] = [];
+    const walk = (parent: string | null, depth: number) => cc.centres.filter((c) => c.categoryId === k.id && c.parentId === parent && c.active)
+      .forEach((c) => { out.push({ id: c.id, label: '\u2003'.repeat(depth) + c.name }); walk(c.id, depth + 1); });
+    walk(null, 0);
+    return { category: k, centres: out };
+  }).filter((g) => g.centres.length);
+}
 
 /** What each bill reference comes to, and what of the line is left over. null while an amount can't be read. */
 function allocate(l: Line) {
@@ -105,7 +131,9 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
     ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
     // The unnamed remainder on account is worked out again from the line.
     bills: (l.bills ?? []).filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName ?? '', amount: b.amount, dueDate: b.dueDate })),
+    costs: (l.costs ?? []).map((c: any): Cost => ({ centreId: c.centreId, amount: c.amount })),
   })) : [blank(), blank()]));
+  const cc = useGet<CostCentres>(`${base}/cost-centres`).data;
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false), [done, setDone] = useState('');
   const [bills, setBills] = useState<Record<string, any[]>>({}), [create, setCreate] = useState<{ i: number; name: string } | null>(null);
   const [saved, setSaved] = useState(0);
@@ -118,7 +146,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   const dr = side('dr'), cr = side('cr');
   const diff = dr && cr ? dr.minus(cr) : null;
   const used = lines.filter((l) => l.ledgerId && (l.dr || l.cr));
-  const ok = !!diff && diff.isZero() && !!dr && dr.gt(0) && used.length >= 2 && used.every((l) => !l.bills.length || allocate(l)?.complete);
+  const ok = !!diff && diff.isZero() && !!dr && dr.gt(0) && used.length >= 2 && used.every((l) => (!l.bills.length || allocate(l)?.complete) && costCheck(l, cc).ok);
 
   // Open bills of each bill-wise party on the voucher, as they stood without this voucher.
   const parties = [...new Set(lines.map((l) => l.ledgerId).filter((x) => led(x)?.billwise))].sort().join(',');
@@ -133,7 +161,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   const pickLedger = (i: number, ledgerId: string) => {
     // The first free amount box is filled with what is still needed to balance.
     const need = diff && !lines[i].dr && !lines[i].cr && !diff.isZero() ? (diff.gt(0) ? { cr: toMoneyString(diff) } : { dr: toMoneyString(diff.neg()) }) : {};
-    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], chequeNo: '', chequeDate: '' }), ...need });
+    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], costs: [], chequeNo: '', chequeDate: '' }), ...need });
     if (i === lines.length - 1) setLines((ls) => [...ls, blank()]);
   };
   const setBill = (i: number, k: number, p: Partial<Alloc>) => set(i, { bills: lines[i].bills.map((b, j) => (j === k ? { ...b, ...p } : b)) });
@@ -159,6 +187,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
       ] : undefined;
       return {
         ledgerId: l.ledgerId, ...(l.dr ? { dr: l.dr } : { cr: l.cr }), ...(refs ? { bills: refs } : {}),
+        ...(l.costs.some((c) => c.centreId) ? { costs: l.costs.filter((c) => c.centreId).map((c) => ({ centreId: c.centreId, amount: c.amount })) } : {}),
         narration: l.narration || undefined, instrumentNo: l.chequeNo.trim() || undefined, instrumentDate: l.chequeDate || undefined,
       };
     }),
@@ -200,7 +229,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
           <thead><tr><th style={{ width: '56%' }}>Ledger</th><th className="num">Debit</th><th className="num">Credit</th><th><span className="sr">Remove</span></th></tr></thead>
           <tbody>{lines.map((l, i) => {
             const L = led(l.ledgerId), open = bills[l.ledgerId] ?? [], bad = m && Number(m[1]) === i;
-            const bank = !!L && groupOf(L)?.behavesAs === 'bank', a = L?.billwise ? allocate(l) : null;
+            const bank = !!L && groupOf(L)?.behavesAs === 'bank', a = L?.billwise ? allocate(l) : null, split = !!L?.costCentres && !!cc;
             return [
               <tr key={i}>
                 <td className="wide" data-l="Ledger"><Combo label={`Ledger, line ${i + 1}`} value={l.ledgerId} options={kind === 'contra' ? cashBank : all} invalid={!!bad} onPick={(x) => pickLedger(i, x)} onCreate={can('masters.manage') ? (name) => setCreate({ i, name }) : undefined} />
@@ -209,7 +238,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
                 <td data-l="Credit"><input className="in num" inputMode="decimal" aria-label={`Credit, line ${i + 1}`} aria-invalid={dec(l.cr) === null} value={l.cr} onChange={(e) => set(i, { cr: e.target.value, dr: e.target.value ? '' : l.dr })} /></td>
                 <td className="wide">{lines.length > 2 && <button type="button" className="btn plain icon" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}><Trash2 size={17} /></button>}</td>
               </tr>,
-              (bank || L?.billwise) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
+              (bank || L?.billwise || split) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
                 {bank && <div className="alloc"><input className="in" aria-label={`Cheque or reference number, line ${i + 1}`} placeholder="Cheque or reference number" maxLength={50} value={l.chequeNo} onChange={(e) => set(i, { chequeNo: e.target.value })} />
                   <input className="in" type="date" aria-label={`Cheque or reference date, line ${i + 1}`} value={l.chequeDate} onChange={(e) => set(i, { chequeDate: e.target.value })} /></div>}
                 {L?.billwise && <>
@@ -227,6 +256,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
                     <span className="hint" role="status">{!a ? '' : a.left.isNegative() ? `Bills exceed the line by ${formatINR(a.left.abs())}` : !l.bills.length ? 'All on account' : a.left.gt(0) && a.complete ? `${formatINR(a.left)} stays on account` : !a.complete ? 'Give each bill an amount' : 'Fully set against bills'}</span>
                   </div>
                 </>}
+                {split && <CostSplit l={l} i={i} cc={cc!} set={(costs) => set(i, { costs })} />}
               </td></tr>,
             ];
           })}</tbody>
@@ -242,6 +272,28 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   );
 }
 
+/** Shares of one line by cost centre; in each category used they add up to the line. */
+function CostSplit({ l, i, cc, set }: { l: Line; i: number; cc: CostCentres; set: (c: Cost[]) => void }) {
+  const groups = centreOptions(cc), check = costCheck(l, cc);
+  const put = (k: number, p: Partial<Cost>) => set(l.costs.map((c, j) => (j === k ? { ...c, ...p } : c)));
+  if (!groups.length) return <p className="hint">This ledger splits by cost centre. <a href="#/cost-centres">Add cost centres</a> first.</p>;
+  return <>
+    {l.costs.map((c, k) => <div className="alloc" key={k}>
+      <select className="in" aria-label={`Cost centre ${k + 1}, line ${i + 1}`} value={c.centreId} onChange={(e) => put(k, { centreId: e.target.value })}>
+        <option value="">Choose a cost centre</option>
+        {groups.map((g) => <optgroup key={g.category.id} label={g.category.name}>{g.centres.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</optgroup>)}
+      </select>
+      <span />
+      <input className="in num" inputMode="decimal" aria-label={`Cost centre amount ${k + 1}, line ${i + 1}`} placeholder={l.dr || l.cr || 'Amount'} value={c.amount} onChange={(e) => put(k, { amount: e.target.value })} />
+      <button type="button" className="btn plain icon" aria-label={`Remove cost centre ${k + 1} from line ${i + 1}`} onClick={() => set(l.costs.filter((_, j) => j !== k))}><Trash2 size={16} /></button>
+    </div>)}
+    <div className="row" style={{ gap: 12 }}>
+      <button type="button" className="btn plain" onClick={() => set([...l.costs, { centreId: '', amount: l.costs.length ? '' : (l.dr || l.cr) }])}><Plus size={16} aria-hidden /> {l.costs.length ? 'Another cost centre' : 'Split by cost centre'}</button>
+      <span className="hint" role="status">{check.text}</span>
+    </div>
+  </>;
+}
+
 function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; canReverse: boolean; onGone: () => void }) {
   const { base, company } = useApp();
   // A reversed voucher stays as posted; under reverse-only, nothing posted is altered or cancelled.
@@ -252,7 +304,7 @@ function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any;
       {v.reversedBy && <Msg kind="good">Reversed by <a href={'#/vouchers/' + v.reversedBy.id}>{v.reversedBy.number}</a>. Both stay in the books and net to zero.</Msg>}
       {v.reversalOf && <Msg kind="good">This reverses <a href={'#/vouchers/' + v.reversalOf.id}>{v.reversalOf.number}</a>.</Msg>}
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.instrumentNo && <div className="muted">Ref {l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
+        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{l.instrumentNo && <div className="muted">Ref {l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>

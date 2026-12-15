@@ -15,7 +15,7 @@ export function Ledgers() {
   const usedGroups = useMemo(() => groups.filter((g) => ledgers.some((l) => l.groupId === g.id)), [groups, ledgers]);
   const rows = ledgers.filter((l) => l.active && (!q || l.name.toLowerCase().includes(q.toLowerCase())) && (!gid || l.groupId === gid));
   return (
-    <Page title="Ledgers" actions={can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New ledger</button>}>
+    <Page title="Ledgers" actions={<><a className="btn" href="#/cost-centres">Cost centres</a>{can('masters.manage') && <button className="btn pri" onClick={() => setAdd(true)}><Plus size={18} aria-hidden /> New ledger</button>}</>}>
       <div className="grid" style={{ maxWidth: 640 }}><Text label="Search" type="search" value={q} set={setQ} /><Select label="Group" value={gid} set={setGid} options={[['', 'All groups'], ...usedGroups.map((g): [string, string] => [g.id, g.name])]} /></div>
       <div className="tw">{rows.length ? <table><thead><tr><th>Ledger</th><th className="opt">Group</th><th className="opt">GSTIN</th><th className="num">Balance today</th></tr></thead>
         <tbody>{rows.map((l) => <tr key={l.id} className="go" onClick={() => go('/ledgers/' + l.id)}><td><a href={'#/ledgers/' + l.id} onClick={(e) => e.stopPropagation()}>{l.name}</a></td><td className="opt">{groupOf(l)?.name}</td><td className="opt">{l.gstin}</td><td className="num">{drcr(l.balance)}</td></tr>)}</tbody></table> : <Empty text="No ledger matches." />}</div>
@@ -26,10 +26,11 @@ export function Ledgers() {
 
 export function NewLedger({ name = '', group, onClose, onDone }: { name?: string; group?: string; onClose: () => void; onDone: (l: any) => void }) {
   const { base, groups } = useApp();
-  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', address: '', limit: '', days: '', opening: '', side: 'dr', last4: '' });
+  const [f, set] = useState({ name, groupId: groups.find((g) => g.name === (group ?? 'Sundry Debtors'))?.id ?? '', gstin: '', state: '', address: '', limit: '', days: '', opening: '', side: 'dr', last4: '', costs: false });
   const [err, setErr] = useState<ApiError | null>(null), [busy, setBusy] = useState(false);
   const g = groups.find((x) => x.id === f.groupId);
   const party = g?.behavesAs === 'sundry_debtor' || g?.behavesAs === 'sundry_creditor', canOpen = g && (g.nature === 'asset' || g.nature === 'liability');
+  const canSplit = g && (g.nature === 'income' || g.nature === 'expense');
   const up = (p: Partial<typeof f>) => set({ ...f, ...p });
   const e = (k: string) => (err?.field === k ? err.message : undefined);
   const save = async (ev?: FormEvent) => {
@@ -38,7 +39,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
     try {
       onDone(await post(`${base}/ledgers`, {
         name: f.name, groupId: f.groupId, ...(party ? { gstin: f.gstin || undefined, partyStateCode: f.state || f.gstin.slice(0, 2) || undefined, address: f.address || undefined, ...(g?.behavesAs === 'sundry_debtor' && f.limit ? { creditLimit: f.limit } : {}), billwise: true, defaultCreditDays: f.days ? Number(f.days) : undefined } : {}),
-        ...(g?.behavesAs === 'bank' && f.last4 ? { bankAccountNoLast4: f.last4 } : {}), ...(canOpen && f.opening ? (f.side === 'dr' ? { openingDr: f.opening } : { openingCr: f.opening }) : {}),
+        ...(g?.behavesAs === 'bank' && f.last4 ? { bankAccountNoLast4: f.last4 } : {}), ...(canSplit && f.costs ? { costCentres: true } : {}), ...(canOpen && f.opening ? (f.side === 'dr' ? { openingDr: f.opening } : { openingCr: f.opening }) : {}),
       }));
     } catch (x) { setErr(x as ApiError); setBusy(false); }
   };
@@ -53,6 +54,7 @@ export function NewLedger({ name = '', group, onClose, onDone }: { name?: string
         {party && <Area label="Address" value={f.address} set={(v) => up({ address: v })} error={e('address')} maxLength={500} hint="Printed on their invoices." />}
         {g?.behavesAs === 'sundry_debtor' && <Text label="Credit limit" inputMode="decimal" value={f.limit} set={(v) => up({ limit: v })} error={e('creditLimit')} hint="Leave empty for no limit." />}
         {g?.behavesAs === 'bank' && <Text label="Last 4 digits of account number" inputMode="numeric" maxLength={4} value={f.last4} set={(v) => up({ last4: v.replace(/\D/g, '') })} error={e('bankAccountNoLast4')} />}
+        {canSplit && <label className="check"><input type="checkbox" checked={f.costs} onChange={(e) => up({ costs: e.target.checked })} /> Split entries by cost centre</label>}
         {canOpen && <div className="grid"><Text label="Opening balance" inputMode="decimal" value={f.opening} set={(v) => up({ opening: v })} error={e('openingDr') ?? e('openingCr')} /><Select label="Side" value={f.side} set={(v) => up({ side: v })} options={[['dr', g?.nature === 'asset' ? 'Debit (they owe us, or we have it)' : 'Debit'], ['cr', g?.nature === 'liability' ? 'Credit (we owe it)' : 'Credit']]} /></div>}
         <div className="row" style={{ justifyContent: 'flex-end' }}><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn pri" data-next disabled={busy || !f.name.trim()}>Save ledger</button></div>
       </form>
@@ -135,13 +137,15 @@ function OpeningForm({ l, was, booksFrom, onClose, onDone }: { l: any; was: any;
 
 export function Statement({ id }: { id: string }) {
   const { base, ledgers, groupOf, go, can, reloadMasters } = useApp();
-  const [edit, setEdit] = useState(false), [opening, setOpening] = useState(false);
+  const [edit, setEdit] = useState(false), [opening, setOpening] = useState(false), [flagErr, setFlagErr] = useState('');
   const [from, setFrom] = useState(useFyStart()), [to, setTo] = useState(today());
   const l = ledgers.find((x) => x.id === id);
   const q = useGet<any>(from && to && from <= to ? `${base}/ledgers/${id}/statement?from=${from}&to=${to}` : null);
   if (!l) return <Msg kind="bad">This ledger doesn't exist in this company.</Msg>;
   return (
-    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<>{can('masters.manage') && ['sundry_debtor', 'sundry_creditor'].includes(groupOf(l)?.behavesAs ?? '') && <button className="btn" onClick={() => setEdit(true)}>Edit details</button>}{can('masters.manage') && (l as any).billwise && <button className="btn" onClick={() => setOpening(true)}>Opening bills</button>}<button className="btn" onClick={() => print()}>Print</button></>}>
+    <Page title={l.name} lead={<>{groupOf(l)?.name}{l.gstin ? ` · GSTIN ${l.gstin}` : ''}</>} actions={<>{can('masters.manage') && ['sundry_debtor', 'sundry_creditor'].includes(groupOf(l)?.behavesAs ?? '') && <button className="btn" onClick={() => setEdit(true)}>Edit details</button>}{can('masters.manage') && (l as any).billwise && <button className="btn" onClick={() => setOpening(true)}>Opening bills</button>}{can('masters.manage') && ['income', 'expense'].includes(groupOf(l)?.nature ?? '') && <button className="btn" onClick={() => call('PATCH', `${base}/ledgers/${l.id}`, { costCentres: !l.costCentres }).then(() => { setFlagErr(''); reloadMasters(); }, (e) => setFlagErr((e as Error).message))}>{l.costCentres ? 'Stop cost centres' : 'Use cost centres'}</button>}<button className="btn" onClick={() => print()}>Print</button></>}>
+      {flagErr && <Msg kind="bad">{flagErr}</Msg>}
+      {l.costCentres && <p className="hint">Entries to this ledger can be split by cost centre.</p>}
       {opening && <OpeningBills l={l} onClose={() => setOpening(false)} onDone={() => { setOpening(false); reloadMasters(); }} />}
       {edit && <PartyDetails l={l} onClose={() => setEdit(false)} onDone={() => { reloadMasters(); setEdit(false); }} />}
       <div className="grid" style={{ maxWidth: 460 }}><Text label="From" type="date" value={from} set={setFrom} /><Text label="To" type="date" value={to} set={setTo} error={from > to ? 'To must be after From.' : undefined} /></div>

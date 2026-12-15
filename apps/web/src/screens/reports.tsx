@@ -2,15 +2,21 @@ import type React from 'react';
 import { useRef, useState } from 'react';
 import { ApiError, nice, post, today, useGet } from '../api';
 import { Empty, fig, figOr0, inr, Load, Msg, Page, qty, Select, Text, Tick, useApp } from '../ui';
+import { CostCentreReport } from './costs';
 import { useFyStart } from './masters';
+
+function CostCentres() {
+  const [, , range, query] = useRange();
+  return <CostCentreReport range={range} query={query} />;
+}
 
 const LIST: [string, string][] = [
   ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit and Loss'], ['trial-balance', 'Trial Balance'], ['day-book', 'Day Book'], ['cash-bank-book', 'Cash and Bank Book'],
-  ['receivable', 'Money to collect'], ['payable', 'Money to pay'], ['gst', 'GST'], ['health', 'Books health'],
+  ['receivable', 'Money to collect'], ['payable', 'Money to pay'], ['cost-centres', 'Cost centres'], ['gst', 'GST'], ['health', 'Books health'],
 ];
 
 export function Reports({ which }: { which: string }) {
-  const R = { 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, 'cash-bank-book': CashBankBook, gst: Gst, health: Health }[which];
+  const R = { 'cost-centres': CostCentres, 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, 'cash-bank-book': CashBankBook, gst: Gst, health: Health }[which];
   return (
     <>
       <nav className="seg" aria-label="Reports" style={{ justifySelf: 'start' }}>{LIST.map(([k, t]) => <a key={k} href={'#/reports/' + k} aria-current={k === which ? 'page' : undefined}>{t}</a>)}</nav>
