@@ -16,6 +16,24 @@ export function setToken(t: string | null) {
 export async function call<T = any>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
   return (await send(method, path, body, headers))?.data as T;
 }
+/** Sends a file as itself (not JSON); the server checks its type from the bytes. */
+export async function upload<T = any>(path: string, file: File): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetch('/api/v1' + path, { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+  } catch { throw new ApiError('OFFLINE', "Can't reach Bahi. Check your connection and try again.", 0); }
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new ApiError(j?.error?.code ?? 'ERROR', r.status === 413 ? 'Files can be up to 10 MB.' : j?.error?.message ?? 'Something went wrong. Please try again.', r.status, j?.error?.field);
+  return j.data as T;
+}
+/** Downloads a protected file and opens it. */
+export async function download(path: string, name: string) {
+  const r = await fetch('/api/v1' + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!r.ok) throw new ApiError('ERROR', 'This file is no longer available.', r.status);
+  const url = URL.createObjectURL(await r.blob()), a = document.createElement('a');
+  a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 /** The whole reply, for lists that come a page at a time. */
 async function send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
   let r: Response;

@@ -101,6 +101,11 @@ export interface CostCentresTable {
   id: Id; org_id: string; company_id: string; category_id: string; parent_id: string | null; name: string; active: Generated<boolean>; created_at: Ts;
 }
 export interface CostAllocationsTable { id: Id; org_id: string; company_id: string; entry_id: string; centre_id: string; seq: number; amount: string }
+export interface AttachmentBlobsTable { org_id: string; company_id: string; sha256: string; data: Buffer }
+export interface AttachmentsTable {
+  id: Id; org_id: string; company_id: string; entity: 'voucher' | 'voucher_draft'; entity_id: string; name: string;
+  content_type: string; size: number; sha256: string; created_by_user_id: string; created_at: Ts; removed_at: Date | null;
+}
 export interface VoucherNumberSeqTable {
   org_id: string; company_id: string; voucher_type_id: string; fy: string; next_no: Generated<number>;
 }
@@ -250,6 +255,8 @@ export interface DB {
   cost_categories: CostCategoriesTable;
   cost_centres: CostCentresTable;
   cost_allocations: CostAllocationsTable;
+  attachment_blobs: AttachmentBlobsTable;
+  attachments: AttachmentsTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
   document_drafts: DocumentDraftsTable;

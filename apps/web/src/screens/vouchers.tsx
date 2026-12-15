@@ -5,6 +5,7 @@ import { ApiError, call, CostCentres, get, nice, post, today, useGet, usePages }
 import { Combo, Empty, entryKeys, fig, inr, Load, More, Msg, Page, Text, useApp, useLedgerOpts } from '../ui';
 import { VoucherTable } from './home';
 import { NewLedger } from './masters';
+import { Attachments } from './attachments';
 
 const NAMES: Record<string, [string, string]> = { payment: ['Payment', 'F5'], receipt: ['Receipt', 'F6'], contra: ['Contra', 'F4'], journal: ['Journal', 'F7'] };
 
@@ -51,6 +52,7 @@ export function VoucherDrafts({ id, edit }: { id?: string; edit?: boolean }) {
         {d.body.lines.map((l: any, i: number) => <tr key={i}><td>{ledgers.find((x) => x.id === l.ledgerId)?.name ?? 'Ledger not found'}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}
       </tbody></table></div></div>
       {d.body.narration && <p>{d.body.narration}</p>}
+      <Attachments entity="voucher_draft" id={d.id} canAdd={mine && d.status !== 'posted' && d.status !== 'discarded'} />
       <div className="row">
         {mine && d.status === 'draft' && <><a className="btn" href={'#/vouchers/drafts/' + d.id + '/edit'}>Edit draft</a><button className="btn" disabled={busy} onClick={() => act('submit', d)}>Send for approval</button><button className="btn warn" disabled={busy} onClick={() => act('discard', d)}>Discard</button></>}
         {can('voucher.approve') && !mine && d.status === 'pending' && <><button className="btn pri" disabled={busy} onClick={() => act('approve', d)}>Approve and post</button><Text label="Reason to send back" value={reason} set={setReason} maxLength={500} /><button className="btn" disabled={busy || !reason.trim()} onClick={() => act('return', d)}>Send back</button></>}
@@ -298,7 +300,7 @@ function CostSplit({ l, i, cc, set }: { l: Line; i: number; cc: CostCentres; set
 }
 
 function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; canReverse: boolean; onGone: () => void }) {
-  const { base, company } = useApp();
+  const { base, company, can } = useApp();
   // A reversed voucher stays as posted; under reverse-only, nothing posted is altered or cancelled.
   const live = v.status === 'active' && !v.reversedBy, fixable = live && company.voucherCorrection !== 'reverse_only';
   return (
@@ -310,6 +312,7 @@ function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any;
         <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{(l.instrumentNo || l.paymentMode) && <div className="muted">{l.paymentMode ? modeName(l.paymentMode) + ' ' : 'Ref '}{l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
+      <Attachments entity="voucher" id={v.id} canAdd={can('voucher.create') || can('voucher.alter_any')} />
     </Page>
   );
 }
