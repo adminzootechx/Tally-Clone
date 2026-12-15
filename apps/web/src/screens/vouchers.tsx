@@ -64,8 +64,11 @@ export function VoucherDrafts({ id, edit }: { id?: string; edit?: boolean }) {
 interface Alloc { kind: 'agst_ref' | 'new_ref' | 'advance' | 'on_account'; billName: string; amount: string; dueDate?: string | null }
 /** One share of a line for a cost centre. */
 interface Cost { centreId: string; amount: string }
-interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; costs: Cost[]; chequeNo: string; chequeDate: string; narration: string }
-const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], costs: [], chequeNo: '', chequeDate: '', narration: '' });
+interface Line { ledgerId: string; dr: string; cr: string; bills: Alloc[]; costs: Cost[]; mode: string; chequeNo: string; chequeDate: string; narration: string }
+const blank = (): Line => ({ ledgerId: '', dr: '', cr: '', bills: [], costs: [], mode: '', chequeNo: '', chequeDate: '', narration: '' });
+/** How money moved on a bank line; the reference box takes the cheque number, UTR or transaction id. */
+export const MODES: [string, string][] = [['', 'Mode'], ['neft', 'NEFT'], ['rtgs', 'RTGS'], ['imps', 'IMPS'], ['upi', 'UPI'], ['bank_transfer', 'Bank transfer'], ['cheque', 'Cheque'], ['dd', 'Demand draft'], ['card', 'Card'], ['gateway', 'Payment gateway'], ['cash', 'Cash deposit']];
+const modeName = (m: string) => MODES.find(([k]) => k === m)?.[1] ?? m;
 const dec = (s: string) => { try { return parseMoney(s || '0'); } catch { return null; } };
 const pendingOf = (b: any): string => (Number(b.pending.dr) ? b.pending.dr : b.pending.cr);
 
@@ -128,7 +131,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   const initial = draft?.body ?? was;
   const [date, setDate] = useState<string>(initial?.date ?? today()), [narration, setNarr] = useState<string>(initial?.narration ?? '');
   const [lines, setLines] = useState<Line[]>(() => (initial ? initial.lines.map((l: any): Line => ({
-    ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
+    ledgerId: l.ledgerId, dr: l.dr, cr: l.cr, mode: l.paymentMode ?? '', chequeNo: l.instrumentNo ?? '', chequeDate: l.instrumentDate ?? '', narration: l.narration ?? '',
     // The unnamed remainder on account is worked out again from the line.
     bills: (l.bills ?? []).filter((b: any) => !(b.kind === 'on_account' && b.billName === 'On Account')).map((b: any): Alloc => ({ kind: b.kind, billName: b.billName ?? '', amount: b.amount, dueDate: b.dueDate })),
     costs: (l.costs ?? []).map((c: any): Cost => ({ centreId: c.centreId, amount: c.amount })),
@@ -161,7 +164,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
   const pickLedger = (i: number, ledgerId: string) => {
     // The first free amount box is filled with what is still needed to balance.
     const need = diff && !lines[i].dr && !lines[i].cr && !diff.isZero() ? (diff.gt(0) ? { cr: toMoneyString(diff) } : { dr: toMoneyString(diff.neg()) }) : {};
-    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], costs: [], chequeNo: '', chequeDate: '' }), ...need });
+    set(i, { ledgerId, ...(ledgerId === lines[i].ledgerId ? {} : { bills: [], costs: [], mode: '', chequeNo: '', chequeDate: '' }), ...need });
     if (i === lines.length - 1) setLines((ls) => [...ls, blank()]);
   };
   const setBill = (i: number, k: number, p: Partial<Alloc>) => set(i, { bills: lines[i].bills.map((b, j) => (j === k ? { ...b, ...p } : b)) });
@@ -188,7 +191,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
       return {
         ledgerId: l.ledgerId, ...(l.dr ? { dr: l.dr } : { cr: l.cr }), ...(refs ? { bills: refs } : {}),
         ...(l.costs.some((c) => c.centreId) ? { costs: l.costs.filter((c) => c.centreId).map((c) => ({ centreId: c.centreId, amount: c.amount })) } : {}),
-        narration: l.narration || undefined, instrumentNo: l.chequeNo.trim() || undefined, instrumentDate: l.chequeDate || undefined,
+        narration: l.narration || undefined, paymentMode: l.mode || undefined, instrumentNo: l.chequeNo.trim() || undefined, instrumentDate: l.chequeDate || undefined,
       };
     }),
   });
@@ -239,7 +242,7 @@ function Entry({ kind, typeId, was, draft, onSaved }: { kind: string; typeId: st
                 <td className="wide">{lines.length > 2 && <button type="button" className="btn plain icon" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}><Trash2 size={17} /></button>}</td>
               </tr>,
               (bank || L?.billwise || split) && <tr key={i + 'more'} className="sub-line"><td className="wide" colSpan={4}>
-                {bank && <div className="alloc"><input className="in" aria-label={`Cheque or reference number, line ${i + 1}`} placeholder="Cheque or reference number" maxLength={50} value={l.chequeNo} onChange={(e) => set(i, { chequeNo: e.target.value })} />
+                {bank && <div className="alloc"><select className="in" aria-label={`Payment mode, line ${i + 1}`} value={l.mode} onChange={(e) => set(i, { mode: e.target.value })}>{MODES.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select><input className="in" aria-label={`Cheque or reference number, line ${i + 1}`} placeholder={l.mode === 'cheque' || l.mode === 'dd' ? 'Cheque number' : l.mode ? 'UTR or transaction id' : 'Cheque or reference number'} maxLength={50} value={l.chequeNo} onChange={(e) => set(i, { chequeNo: e.target.value })} />
                   <input className="in" type="date" aria-label={`Cheque or reference date, line ${i + 1}`} value={l.chequeDate} onChange={(e) => set(i, { chequeDate: e.target.value })} /></div>}
                 {L?.billwise && <>
                   {l.bills.map((b, k) => <div className="alloc" key={k}>
@@ -304,7 +307,7 @@ function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any;
       {v.reversedBy && <Msg kind="good">Reversed by <a href={'#/vouchers/' + v.reversedBy.id}>{v.reversedBy.number}</a>. Both stay in the books and net to zero.</Msg>}
       {v.reversalOf && <Msg kind="good">This reverses <a href={'#/vouchers/' + v.reversalOf.id}>{v.reversalOf.number}</a>.</Msg>}
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
-        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{l.instrumentNo && <div className="muted">Ref {l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
+        <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{(l.instrumentNo || l.paymentMode) && <div className="muted">{l.paymentMode ? modeName(l.paymentMode) + ' ' : 'Ref '}{l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
     </Page>

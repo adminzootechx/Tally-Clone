@@ -87,7 +87,7 @@ export interface VouchersTable {
 export interface VoucherEntriesTable {
   id: Id; org_id: string; company_id: string; voucher_id: string; line_no: number; ledger_id: string;
   amount: string; line_narration: string | null; bank_date: string | null; instrument_no: string | null;
-  instrument_date: string | null;
+  instrument_date: string | null; payment_mode: string | null;
 }
 export interface BillAllocationsTable {
   id: Id; org_id: string; company_id: string; entry_id: string; party_ledger_id: string;

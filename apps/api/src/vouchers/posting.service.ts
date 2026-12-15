@@ -8,7 +8,7 @@ import { AppError } from '../common/app-error';
 import { addDays, isoDate, UUID } from '../common/validate';
 import { DB } from '../db/database';
 import { withOrgTx } from '../db/tx';
-import { BillIn, BillOut, CostOut, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
+import { BillIn, BillOut, CostOut, PaymentMode, LineOut, ParsedLine, parseInput, VoucherInput, VoucherOut } from './dto';
 import { checkDate, checkTypeRule, inr, mapDbError, niceDate } from './rules';
 import { nextNumber } from './numbering';
 
@@ -269,7 +269,7 @@ export class PostingService {
         const num = type.numbering === 'auto'
           ? await nextNumber(tx, { orgId: ctx.orgId, companyId, voucherTypeId: type.id, fy, prefix: type.prefix })
           : this.manualNumber({ number } as VoucherInput);
-        const src = await tx.selectFrom('voucher_entries').select(['id', 'ledger_id as ledgerId', 'amount', 'line_narration as narration'])
+        const src = await tx.selectFrom('voucher_entries').select(['id', 'ledger_id as ledgerId', 'amount', 'line_narration as narration', 'payment_mode'])
           .where('voucher_id', '=', old.id).orderBy('line_no').execute();
         const allocs = await tx.selectFrom('bill_allocations')
           .select(['entry_id', 'kind', 'bill_name', 'amount', ymd('bill_date').as('bill_date'), ymd('due_date').as('due_date')])
@@ -287,7 +287,7 @@ export class PostingService {
         // Bills keep their names, dates and kinds so each one nets to zero against the original.
         await this.insertLines(tx, ctx, newId, date,
           mirrored.map((e) => e.bills.map((b) => ({ kind: b.kind, bill_name: b.bill_name, bill_date: b.bill_date, due_date: b.due_date, amount: b.amount }))),
-          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined })),
+          mirrored.map((e) => ({ ledgerId: e.ledgerId, signed: e.amount, narration: e.narration ?? undefined, paymentMode: (e.payment_mode ?? undefined) as PaymentMode | undefined })),
           mirrored.map((e) => (e.costs ?? []).map((x) => ({ centre_id: x.centre_id, amount: x.amount }))));
         await this.assertBillsCovered(tx, companyId, await this.billRefs(tx, newId));
         const voucher = await this.render(tx, ctx, await this.row(tx, ctx, newId));
@@ -428,6 +428,16 @@ export class PostingService {
       throw new AppError('LEDGER_NOT_FOUND', 'Ledger not found.', 404, 'partyLedgerId');
     }
     checkTypeRule(type.base_type, lines.map((l) => byId.get(l.ledgerId)!.behaves_as));
+    lines.forEach((l, i) => {
+      if (!l.paymentMode) return;
+      const kind = byId.get(l.ledgerId)!.behaves_as;
+      if (kind !== 'bank' && kind !== 'cash') {
+        throw new AppError('PAYMENT_MODE_NOT_ALLOWED', 'A payment mode goes on the cash or bank line.', 400, `lines[${i}].paymentMode`);
+      }
+      if ((l.paymentMode === 'cheque' || l.paymentMode === 'dd') && !l.instrumentNo?.trim()) {
+        throw new AppError('CHEQUE_NUMBER_REQUIRED', `Enter the ${l.paymentMode === 'dd' ? 'draft' : 'cheque'} number.`, 400, `lines[${i}].instrumentNo`);
+      }
+    });
 
     const allocs: Alloc[][] = [], settled = new Map<string, ReturnType<typeof parseMoney>>();
     for (let i = 0; i < lines.length; i++) allocs.push(await this.bills(tx, companyId, input.date, lines[i], i, byId.get(lines[i].ledgerId)!, settled, excludeId));
@@ -511,7 +521,7 @@ export class PostingService {
       const { id } = await tx.insertInto('voucher_entries').values({
         org_id: ctx.orgId, company_id: ctx.companyId!, voucher_id: voucherId, line_no: i + 1, ledger_id: l.ledgerId,
         amount: l.signed, line_narration: l.narration ?? null, instrument_no: l.instrumentNo ?? null,
-        instrument_date: l.instrumentDate ?? null,
+        instrument_date: l.instrumentDate ?? null, payment_mode: l.paymentMode ?? null,
       }).returning('id').executeTakeFirstOrThrow();
       if (allocs[i].length) {
         await tx.insertInto('bill_allocations').values(allocs[i].map((a) => ({
@@ -529,7 +539,7 @@ export class PostingService {
 
   private async render(tx: Tx, ctx: RequestCtx, v: VRow): Promise<VoucherOut> {
     const entries = await tx.selectFrom('voucher_entries as e').innerJoin('ledgers as l', 'l.id', 'e.ledger_id')
-      .select(['e.id', 'e.ledger_id', 'l.name', 'e.amount', 'e.line_narration', 'e.instrument_no', ymd('e.instrument_date').as('instrument_date')])
+      .select(['e.id', 'e.ledger_id', 'l.name', 'e.amount', 'e.line_narration', 'e.instrument_no', 'e.payment_mode', ymd('e.instrument_date').as('instrument_date')])
       .where('e.voucher_id', '=', v.id).orderBy('e.line_no').execute();
     const allocs = entries.length
       ? await tx.selectFrom('bill_allocations').select(['entry_id', 'kind', 'bill_name', 'amount', ymd('due_date').as('due_date')])
@@ -556,6 +566,7 @@ export class PostingService {
         ...(e.line_narration ? { narration: e.line_narration } : {}),
         ...(e.instrument_no ? { instrumentNo: e.instrument_no } : {}),
         ...(e.instrument_date ? { instrumentDate: e.instrument_date } : {}),
+        ...(e.payment_mode ? { paymentMode: e.payment_mode as PaymentMode } : {}),
       };
     });
     return {

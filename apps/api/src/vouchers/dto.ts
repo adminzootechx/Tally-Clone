@@ -6,10 +6,12 @@ export type BillKind = 'new_ref' | 'agst_ref' | 'advance' | 'on_account';
 export type BillIn = { kind: BillKind; billName?: string; dueDate?: string; amount: string };
 /** A share of the line for one cost centre; positive, like a bill amount. */
 export type CostIn = { centreId: string; amount: string };
+export const PAYMENT_MODES = ['cash', 'cheque', 'dd', 'upi', 'neft', 'rtgs', 'imps', 'bank_transfer', 'card', 'gateway'] as const;
+export type PaymentMode = (typeof PAYMENT_MODES)[number];
 export type CostOut = CostIn & { centreName: string; categoryId: string };
 export type LineIn = {
   ledgerId: string; dr?: string; cr?: string; narration?: string;
-  instrumentNo?: string; instrumentDate?: string; bills?: BillIn[]; costs?: CostIn[];
+  instrumentNo?: string; instrumentDate?: string; paymentMode?: PaymentMode; bills?: BillIn[]; costs?: CostIn[];
 };
 export type VoucherInput = {
   voucherTypeId: string; date: string; number?: string; narration?: string; partyLedgerId?: string; lines: LineIn[];
@@ -99,7 +101,11 @@ export function parseInput(b: any): { input: VoucherInput; lines: ParsedLine[] }
       }, `${cf}.amount`);
       return { centreId: x.centreId, amount };
     });
+    if (l.paymentMode != null && l.paymentMode !== '' && !PAYMENT_MODES.includes(l.paymentMode)) {
+      throw bad(`Choose a payment mode: ${PAYMENT_MODES.join(', ')}.`, `${f}.paymentMode`);
+    }
     return {
+      paymentMode: l.paymentMode || undefined,
       ledgerId: l.ledgerId, dr, cr, signed, bills, costs, narration: text(l.narration, `${f}.narration`),
       instrumentNo: text(l.instrumentNo, `${f}.instrumentNo`, 50),
       instrumentDate: l.instrumentDate == null || l.instrumentDate === '' ? undefined : isoDate(l.instrumentDate, `${f}.instrumentDate`),

@@ -199,8 +199,8 @@ export async function cashBankBook(tx: Tx, companyId: string, from: string, to: 
   const opening = await ledgerBalances(tx, companyId, { to: addDays(from, -1) });
   const { rows: entries } = accounts.length ? await sql<{
     ledger_id: string; voucher_id: string; date: string; number: string; type_name: string;
-    particulars: string; amount: string;
-  }>`select e.ledger_id, v.id as voucher_id, to_char(v.date, 'YYYY-MM-DD') as date,
+    particulars: string; amount: string; payment_mode: string | null; instrument_no: string | null;
+  }>`select e.ledger_id, e.payment_mode, e.instrument_no, v.id as voucher_id, to_char(v.date, 'YYYY-MM-DD') as date,
       v.number, vt.name as type_name,
       coalesce(nullif(e.line_narration, ''), nullif(v.narration, ''),
         (select string_agg(distinct other.name, ', ' order by other.name)
@@ -212,6 +212,7 @@ export async function cashBankBook(tx: Tx, companyId: string, from: string, to: 
       and e.ledger_id = any(${accounts.map((a) => a.id)}::uuid[])
     order by v.date, v.created_at, v.id, e.line_no`.execute(tx) : { rows: [] as {
       ledger_id: string; voucher_id: string; date: string; number: string; type_name: string; particulars: string; amount: string;
+      payment_mode: string | null; instrument_no: string | null;
     }[] };
   const out = accounts.map((a) => {
     const start = opening.get(a.id) ?? ZERO();
@@ -219,7 +220,8 @@ export async function cashBankBook(tx: Tx, companyId: string, from: string, to: 
     const rows = entries.filter((e) => e.ledger_id === a.id).map((e) => {
       running = running.plus(parseMoney(e.amount));
       return { date: e.date, voucherId: e.voucher_id, number: e.number, typeName: e.type_name,
-        particulars: e.particulars, ...splitDrCr(e.amount), running: money(running) };
+        particulars: e.particulars, ...splitDrCr(e.amount), running: money(running),
+        ...(e.payment_mode ? { paymentMode: e.payment_mode } : {}), ...(e.instrument_no ? { instrumentNo: e.instrument_no } : {}) };
     });
     return { ledgerId: a.id, name: a.name, kind: a.kind, opening: money(start),
       movement: money(running.minus(start)), closing: money(running), rows };
