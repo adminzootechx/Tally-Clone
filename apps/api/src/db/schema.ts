@@ -106,6 +106,11 @@ export interface AttachmentsTable {
   id: Id; org_id: string; company_id: string; entity: 'voucher' | 'voucher_draft'; entity_id: string; name: string;
   content_type: string; size: number; sha256: string; created_by_user_id: string; created_at: Ts; removed_at: Date | null;
 }
+export interface RecurringVouchersTable {
+  id: Id; org_id: string; company_id: string; name: string; frequency: 'weekly' | 'monthly' | 'quarterly' | 'yearly'; day: number;
+  start_date: string; end_date: string | null; next_date: string | null; body: unknown; active: Generated<boolean>;
+  last_voucher_id: string | null; created_by_user_id: string; created_at: Ts; version: Generated<number>;
+}
 export interface VoucherNumberSeqTable {
   org_id: string; company_id: string; voucher_type_id: string; fy: string; next_no: Generated<number>;
 }
@@ -257,6 +262,7 @@ export interface DB {
   cost_allocations: CostAllocationsTable;
   attachment_blobs: AttachmentBlobsTable;
   attachments: AttachmentsTable;
+  recurring_vouchers: RecurringVouchersTable;
   voucher_number_seq: VoucherNumberSeqTable;
   edit_log: EditLogTable;
   document_drafts: DocumentDraftsTable;

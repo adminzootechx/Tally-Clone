@@ -6,6 +6,7 @@ import { Combo, Empty, entryKeys, fig, inr, Load, More, Msg, Page, Text, useApp,
 import { VoucherTable } from './home';
 import { NewLedger } from './masters';
 import { Attachments } from './attachments';
+import { DueReminder, RepeatDialog } from './recurring';
 
 const NAMES: Record<string, [string, string]> = { payment: ['Payment', 'F5'], receipt: ['Receipt', 'F6'], contra: ['Contra', 'F4'], journal: ['Journal', 'F7'] };
 
@@ -14,7 +15,8 @@ export function VoucherList() {
   const [type, setType] = useState('');
   const q = usePages(`${base}/vouchers?limit=100&sort=-date${type ? '&typeId=' + type : ''}`);
   return (
-    <Page title="Vouchers" actions={<>{(can('voucher.create') || can('voucher.approve')) && <a className="btn" href="#/vouchers/drafts">Drafts and approvals</a>}{can('voucher.create') && <a className="btn pri desk" href="#/vouchers/new/payment"><Plus size={18} aria-hidden /> New voucher</a>}</>}>
+    <Page title="Vouchers" actions={<>{(can('voucher.create') || can('voucher.approve')) && <a className="btn" href="#/vouchers/drafts">Drafts and approvals</a>}{(can('voucher.create') || can('report.view')) && <a className="btn" href="#/vouchers/recurring">Recurring</a>}{can('voucher.create') && <a className="btn pri desk" href="#/vouchers/new/payment"><Plus size={18} aria-hidden /> New voucher</a>}</>}>
+      {can('voucher.create') && <DueReminder />}
       <div className="seg" role="group" aria-label="Voucher type" style={{ justifySelf: 'start' }}>
         <button aria-pressed={!type} onClick={() => setType('')}>All</button>{types.map((t) => <button key={t.id} aria-pressed={type === t.id} onClick={() => setType(t.id)}>{t.name}</button>)}
       </div>
@@ -302,16 +304,18 @@ function CostSplit({ l, i, cc, set }: { l: Line; i: number; cc: CostCentres; set
 function Show({ v, typeName, canEdit, canCancel, canReverse, onGone }: { v: any; typeName: string; canEdit: boolean; canCancel: boolean; canReverse: boolean; onGone: () => void }) {
   const { base, company, can } = useApp();
   // A reversed voucher stays as posted; under reverse-only, nothing posted is altered or cancelled.
+  const [repeat, setRepeat] = useState(false);
   const live = v.status === 'active' && !v.reversedBy, fixable = live && company.voucherCorrection !== 'reverse_only';
   return (
     <Page title={`${typeName} ${v.number}`} lead={<>{nice(v.date)}{v.status === 'cancelled' && <span className="stamp">VOID</span>}{v.reversedBy && <span className="stamp">REVERSED</span>}</>}
-      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && fixable && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canReverse && live && !v.reversalOf && <ReverseButton v={v} />}{canCancel && fixable && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
+      actions={<><button className="btn" onClick={() => print()}>Print</button>{canEdit && fixable && <a className="btn" href={`#/vouchers/${v.id}/edit`}>Edit</a>}{canReverse && live && !v.reversalOf && <ReverseButton v={v} />}{can('voucher.create') && v.status === 'active' && !v.reversalOf && <button className="btn" onClick={() => setRepeat(true)}>Repeat…</button>}{canCancel && fixable && <CancelButton path={`${base}/vouchers/${v.id}/cancel`} what={v.number} onDone={onGone} />}</>}>
       {v.reversedBy && <Msg kind="good">Reversed by <a href={'#/vouchers/' + v.reversedBy.id}>{v.reversedBy.number}</a>. Both stay in the books and net to zero.</Msg>}
       {v.reversalOf && <Msg kind="good">This reverses <a href={'#/vouchers/' + v.reversalOf.id}>{v.reversalOf.number}</a>.</Msg>}
       <div className="tw"><table><thead><tr><th>Ledger</th><th>Bill</th><th className="num">Debit</th><th className="num">Credit</th></tr></thead>
         <tbody>{v.lines.map((l: any, i: number) => <tr key={i}><td><a href={'#/ledgers/' + l.ledgerId}>{l.ledgerName}</a></td><td>{l.bills.map((b: any) => (l.bills.length > 1 ? `${b.billName} ${inr(b.amount)}` : b.billName)).join(', ')}{l.costs?.length > 0 && <div className="muted">{l.costs.map((c: any) => `${c.centreName} ${inr(c.amount)}`).join(' · ')}</div>}{(l.instrumentNo || l.paymentMode) && <div className="muted">{l.paymentMode ? modeName(l.paymentMode) + ' ' : 'Ref '}{l.instrumentNo}{l.instrumentDate ? `, ${nice(l.instrumentDate)}` : ''}</div>}</td><td className="num">{fig(l.dr)}</td><td className="num">{fig(l.cr)}</td></tr>)}</tbody>
         <tfoot><tr><td colSpan={2}>Total</td><td className="num"><span>{fig(v.totals.dr)}</span></td><td className="num"><span>{fig(v.totals.cr)}</span></td></tr></tfoot></table></div>
       {v.narration && <p className="lead">{v.narration}</p>}
+      {repeat && <RepeatDialog v={v} onClose={() => setRepeat(false)} />}
       <Attachments entity="voucher" id={v.id} canAdd={can('voucher.create') || can('voucher.alter_any')} />
     </Page>
   );
