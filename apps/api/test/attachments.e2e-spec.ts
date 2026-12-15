@@ -43,13 +43,13 @@ describe('attachments on vouchers and drafts', () => {
     expect((await up('voucher', v.id, Buffer.alloc(0), 'application/pdf')).body.error.code).toBe('UNSUPPORTED_FILE');
   });
 
-  it('refuses an unknown document, an unknown kind, and a file over 10 MB', async () => {
+  it('refuses an unknown document, an unknown kind, and a file over 4 MB', async () => {
     expect((await up('voucher', randomUUID(), PDF)).status).toBe(404);
     const hindi = (await up('voucher', v.id, PDF, 'application/pdf', 'बिल.pdf')).body.data;
     const f = await http(app).get(`${c.base}/attachments/${hindi.id}/file`).set(c.auth);
     expect(f.headers['content-disposition']).toBe(`attachment; filename="___.pdf"; filename*=UTF-8''${encodeURIComponent('बिल.pdf')}`);
     expect((await up('ledger', v.id, PDF)).body.error.field).toBe('entity');
-    const big = Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(10 * 1024 * 1024)]);
+    const big = Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(4 * 1024 * 1024)]);
     expect((await up('voucher', v.id, big)).status).toBe(413);
   });
 

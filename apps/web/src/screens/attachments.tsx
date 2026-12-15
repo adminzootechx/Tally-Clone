@@ -30,7 +30,7 @@ export function Attachments({ entity, id, canAdd }: { entity: 'voucher' | 'vouch
         <td><button className="btn plain" onClick={() => download(`${base}/attachments/${a.id}/file`, a.name).catch((e) => setErr(e.message))}>{a.name}</button></td>
         <td className="muted">{size(a.size)}</td>
         <td className="num">{(can('voucher.alter_any') || a.createdBy === me.id) && <button className="btn plain icon" aria-label={`Remove ${a.name}`} onClick={() => remove(a)}><Trash2 size={16} /></button>}</td>
-      </tr>)}</tbody></table></div> : <p className="hint" style={{ padding: '0 18px 14px' }}>PDF or photo of the bill, payment proof or receipt, up to 10 MB each.</p>}</Load>
+      </tr>)}</tbody></table></div> : <p className="hint" style={{ padding: '0 18px 14px' }}>PDF or photo of the bill, payment proof or receipt, up to 4 MB each.</p>}</Load>
     </section>
   );
 }

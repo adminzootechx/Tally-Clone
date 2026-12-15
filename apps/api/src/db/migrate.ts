@@ -11,6 +11,14 @@ export async function migrate(): Promise<void> {
     await c.query(
       'create table if not exists _migrations(name text primary key, applied_at timestamptz not null default now())',
     );
+    // Hosted Postgres gives an owner, not a superuser. 0001 hands functions to bahi_owner, which needs membership of that
+    // role, and the role needs to be allowed to own things in the schema.
+    const { rows: [who] } = await c.query('select rolsuper as super from pg_roles where rolname = current_user');
+    if (!who.super) {
+      if (!(await c.query("select 1 from pg_roles where rolname = 'bahi_owner'")).rowCount) await c.query('create role bahi_owner nologin bypassrls');
+      await c.query('grant bahi_owner to current_user');
+      await c.query('grant create on schema public to bahi_owner');
+    }
     const done = new Set((await c.query('select name from _migrations')).rows.map((r) => r.name));
     for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
       if (done.has(f)) continue;

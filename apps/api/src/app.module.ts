@@ -48,7 +48,7 @@ export class AppModule {}
 export function configure(app: INestApplication) {
   // A 5,000-line bank statement is a few megabytes; the framework's default of 100 KB refused a few hundred lines.
   (app as NestExpressApplication).useBodyParser('json', { limit: '5mb' });
-  // Attachments arrive as the file itself. The type is checked again from the bytes.
-  (app as NestExpressApplication).useBodyParser('raw', { type: ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'], limit: '10mb' });
+  // Attachments arrive as the file itself. 4 MB because Vercel refuses request bodies over 4.5 MB. The type is checked again from the bytes.
+  (app as NestExpressApplication).useBodyParser('raw', { type: ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'], limit: '4mb' });
   app.setGlobalPrefix('api/v1');
 }
