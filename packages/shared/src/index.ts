@@ -10,3 +10,4 @@ export * from './fulfilment';
 export * from './inventory';
 export * from './reversal';
 export * from './costs';
+export * from './cashflow';

@@ -10,6 +10,11 @@ const P = (name: string, nature: Nature, affectsGrossProfit = false): SeedGroup 
 const S = (name: string, parent: string, nature: Nature, behavesAs?: Behaves): SeedGroup =>
   ({ name, parent, nature, affectsGrossProfit: false, behavesAs });
 
+/** Root groups outside operating activities in the cash flow statement; subgroups inherit. */
+const CASH_FLOW: Record<string, 'investing' | 'financing'> = {
+  'Capital Account': 'financing', 'Loans (Liability)': 'financing', 'Fixed Assets': 'investing', Investments: 'investing',
+};
+
 // Parents precede children.
 export const SEED_GROUPS: SeedGroup[] = [
   P('Capital Account', 'liability'), P('Loans (Liability)', 'liability'), P('Current Liabilities', 'liability'),
@@ -50,6 +55,7 @@ export async function seedChart(tx: Transaction<DB>, orgId: string, companyId: s
     id: ids.get(g.name)!, org_id: orgId, company_id: companyId, name: g.name,
     parent_id: g.parent ? ids.get(g.parent)! : null, nature: g.nature,
     affects_gross_profit: g.affectsGrossProfit, behaves_as: g.behavesAs ?? null, is_system: true,
+    cash_flow: g.parent ? null : CASH_FLOW[g.name] ?? null,
   }))).execute();
   await tx.insertInto('ledgers').values(SEED_LEDGERS.map((l) => ({
     org_id: orgId, company_id: companyId, name: l.name, group_id: ids.get(l.group)!, is_system: l.name === 'Profit & Loss A/c',

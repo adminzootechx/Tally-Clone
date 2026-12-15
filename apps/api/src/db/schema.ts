@@ -61,6 +61,7 @@ export interface GroupsTable {
   id: Id; org_id: string; company_id: string; name: string; parent_id: string | null; nature: Nature;
   affects_gross_profit: Generated<boolean>;
   behaves_as: 'bank' | 'cash' | 'sundry_debtor' | 'sundry_creditor' | 'duties_taxes' | 'stock' | null; is_system: Generated<boolean>;
+  cash_flow: 'operating' | 'investing' | 'financing' | null;
 }
 export interface LedgersTable {
   id: Id; org_id: string; company_id: string; group_id: string; name: string; alias: string | null; code: string | null;

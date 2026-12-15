@@ -9,6 +9,7 @@ import { health } from './health.service';
 import * as st from './statements.service';
 import { openBillsOfLedger, outstanding } from './outstanding.service';
 import { costCentreReport } from './cost-centres.service';
+import { cashFlow } from './cash-flow.service';
 
 const rangeOf = (from: unknown, to: unknown) => {
   const f = isoDate(from, 'from'), t = isoDate(to, 'to');
@@ -20,6 +21,12 @@ const notFound = () => new AppError('NOT_FOUND', 'Not found.', 404);
 @Controller('companies/:companyId')
 export class ReportsController {
   constructor(@Inject(DB) private readonly db: Kysely<DB>) {}
+
+  @Get('reports/cash-flow') @Requires('report.view')
+  cashFlow(@Ctx() ctx: RequestCtx, @Query('from') from?: string, @Query('to') to?: string) {
+    const [f, t] = rangeOf(from, to);
+    return withOrgTx(this.db, ctx.orgId, (tx) => cashFlow(tx, ctx.companyId!, f, t));
+  }
 
   @Get('reports/cost-centres') @Requires('report.view')
   costCentres(@Ctx() ctx: RequestCtx, @Query('categoryId') categoryId?: string, @Query('from') from?: string, @Query('to') to?: string) {

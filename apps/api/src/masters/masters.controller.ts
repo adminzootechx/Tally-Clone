@@ -22,7 +22,7 @@ async function guard<T>(p: Promise<T>, map: Record<string, AppError>): Promise<T
 
 const GCOLS = (tx: Transaction<DB>) => tx.selectFrom('groups').select([
   'id', 'name', 'parent_id as parentId', 'nature', 'affects_gross_profit as affectsGrossProfit',
-  'behaves_as as behavesAs', 'is_system as isSystem',
+  'behaves_as as behavesAs', 'is_system as isSystem', 'cash_flow as cashFlow',
 ]);
 const LCOLS = (tx: Transaction<DB>) => tx.selectFrom('ledgers').select([
   'id', 'name', 'alias', 'code', 'group_id as groupId', 'opening_amount as openingAmount', 'billwise',
@@ -71,6 +71,12 @@ export class MastersController {
       if (moving && before.isSystem) throw SYSTEM_GROUP();
       if (name !== undefined) {
         await guard(tx.updateTable('groups').set({ name }).where('id', '=', id).execute(), dupGroup(name));
+      }
+      if (b?.cashFlow !== undefined) {
+        if (b.cashFlow !== null && !['operating', 'investing', 'financing'].includes(b.cashFlow)) {
+          throw new AppError('BAD_REQUEST', 'Choose operating, investing or financing, or null to follow the parent group.', 400, 'cashFlow');
+        }
+        await tx.updateTable('groups').set({ cash_flow: b.cashFlow }).where('id', '=', id).execute();
       }
       if (moving) {
         const parent = await this.parentOf(tx, ctx, b.parentId);

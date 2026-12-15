@@ -5,18 +5,40 @@ import { Empty, fig, figOr0, inr, Load, Msg, Page, qty, Select, Text, Tick, useA
 import { CostCentreReport } from './costs';
 import { useFyStart } from './masters';
 
+function CashFlow() {
+  const [, , range, query] = useRange();
+  const { base } = useApp();
+  const q = useGet<any>(query ? `${base}/reports/cash-flow?${query}` : null);
+  const side = (x: { dr: string; cr: string }) => (x.dr ? inr(x.dr) : x.cr ? `-${inr(x.cr)}` : inr('0'));
+  return (
+    <Page title="Cash Flow" lead="Where cash and bank money came from and went, by the ledgers on the other side of each entry." actions={<PrintBtn />}>
+      {range}
+      <div className="sched"><Load q={q}>{(r) => <div className="tw"><table>
+        <thead><tr><th>Activity and ledger</th><th className="num">Inflow</th><th className="num">Outflow</th></tr></thead>
+        <tbody><tr className="sub"><td>Cash and bank at the start</td><td className="num" colSpan={2}>{side(r.opening)}</td></tr>
+          {r.sections.map((s: any) => [
+            <tr key={s.key} className="sub"><td>{s.name} activities</td><td className="num">{fig(s.inflow)}</td><td className="num">{fig(s.outflow)}</td></tr>,
+            ...s.rows.map((x: any) => <tr key={s.key + x.ledgerId}><td style={{ paddingLeft: 34 }}><a href={'#/ledgers/' + x.ledgerId}>{x.name}</a> <span className="muted">{x.groupName}</span></td><td className="num">{fig(x.inflow)}</td><td className="num">{fig(x.outflow)}</td></tr>),
+            <tr key={s.key + 'net'}><td style={{ paddingLeft: 18 }}>Net from {s.name.toLowerCase()}</td><td className="num" colSpan={2}>{side(s.net)}</td></tr>,
+          ])}</tbody>
+        <tfoot><tr><td>Net change</td><td className="num" colSpan={2}><span>{side(r.net)}</span></td></tr>
+          <tr><td>Cash and bank at the end</td><td className="num" colSpan={2}><span>{side(r.closing)}</span></td></tr></tfoot></table></div>}</Load></div>
+    </Page>
+  );
+}
+
 function CostCentres() {
   const [, , range, query] = useRange();
   return <CostCentreReport range={range} query={query} />;
 }
 
 const LIST: [string, string][] = [
-  ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit and Loss'], ['trial-balance', 'Trial Balance'], ['day-book', 'Day Book'], ['cash-bank-book', 'Cash and Bank Book'],
+  ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit and Loss'], ['trial-balance', 'Trial Balance'], ['day-book', 'Day Book'], ['cash-bank-book', 'Cash and Bank Book'], ['cash-flow', 'Cash Flow'],
   ['receivable', 'Money to collect'], ['payable', 'Money to pay'], ['cost-centres', 'Cost centres'], ['gst', 'GST'], ['health', 'Books health'],
 ];
 
 export function Reports({ which }: { which: string }) {
-  const R = { 'cost-centres': CostCentres, 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, 'cash-bank-book': CashBankBook, gst: Gst, health: Health }[which];
+  const R = { 'cash-flow': CashFlow, 'cost-centres': CostCentres, 'balance-sheet': BalanceSheet, 'profit-loss': ProfitLoss, 'trial-balance': TrialBalance, 'day-book': DayBook, 'cash-bank-book': CashBankBook, gst: Gst, health: Health }[which];
   return (
     <>
       <nav className="seg" aria-label="Reports" style={{ justifySelf: 'start' }}>{LIST.map(([k, t]) => <a key={k} href={'#/reports/' + k} aria-current={k === which ? 'page' : undefined}>{t}</a>)}</nav>
